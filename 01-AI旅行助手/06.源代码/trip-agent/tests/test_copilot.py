@@ -20,20 +20,33 @@ def day(number, first="09:00", cost=20):
     }
 
 
+def complete_day(number, last=False):
+    item = day(number)
+    item["transport_plan"] = "地铁与步行"
+    item["meals"] = [{"meal_type": "午餐", "time": "12:00", "place": "当地餐馆",
+                      "description": "正餐估算", "cost": 60}]
+    item["lodging"] = None if last else {"name": "经济型酒店", "area": "市中心",
+        "description": "具体房源待查", "cost": 200}
+    item["travel_legs"] = [{"phase": "返程" if last else "去程", "mode": "高铁",
+        "from": "成都" if last else "上海", "to": "上海" if last else "成都",
+        "description": "实际班次待查", "cost": 100, "duration_minutes": 180}]
+    return item
+
+
 class CopilotValidationTests(unittest.TestCase):
     def test_date_range_and_group_budget_reach_model(self):
         start = datetime.now(ZoneInfo("Asia/Shanghai")).date() + timedelta(days=4)
         end = start + timedelta(days=1)
-        payload = {"destination": "成都", "start_date": start.isoformat(), "end_date": end.isoformat(),
-                   "duration": 2, "party_size": 3, "budget": 500, "preferences": "美食、博物馆",
+        payload = {"origin": "上海", "destination": "成都", "start_date": start.isoformat(), "end_date": end.isoformat(),
+                   "duration": 2, "party_size": 3, "budget": 1000, "preferences": "美食、博物馆",
                    "custom_requirements": "少走路"}
-        with patch.object(server, "deepseek", return_value={"days": [day(1), day(2)], "summary": "轻松游"}) as mocked:
+        with patch.object(server, "deepseek", return_value={"days": [complete_day(1), complete_day(2, last=True)], "summary": "轻松游"}) as mocked:
             result = server.generate(payload)
         prompt = mocked.call_args.args[0][1]["content"]
         self.assertIn("3人", prompt)
         self.assertIn("少走路", prompt)
         self.assertIn(start.isoformat(), prompt)
-        self.assertEqual(result["checks"]["estimated_cost"], 80)
+        self.assertEqual(result["checks"]["estimated_cost"], 600)
         with self.assertRaisesRegex(ValueError, "1–10 天"):
             server.trip_dates(start.isoformat(), (start + timedelta(days=10)).isoformat())
 
@@ -48,6 +61,18 @@ class CopilotValidationTests(unittest.TestCase):
             server.check_budget([day(1, cost=120)], 100)
         with self.assertRaisesRegex(ValueError, "增加"):
             server.check_budget([day(1, cost=80)], 500, maximum=50)
+        with self.assertRaisesRegex(ValueError, "超过预算"):
+            server.check_budget([server.clean_day(complete_day(1), 1)], 300)
+
+    def test_complete_plan_requires_meals_and_stay(self):
+        incomplete = complete_day(1)
+        del incomplete["meals"]
+        with self.assertRaisesRegex(ValueError, "餐"):
+            server.clean_day(incomplete, 1, complete=True, overnight=True)
+        incomplete = complete_day(1)
+        incomplete["lodging"] = None
+        with self.assertRaisesRegex(ValueError, "住宿"):
+            server.clean_day(incomplete, 1, complete=True, overnight=True)
 
     def test_protected_day_in_natural_language(self):
         self.assertEqual(server.protected_days_in("保留第一天，第二天晚点出发", 3), {1})

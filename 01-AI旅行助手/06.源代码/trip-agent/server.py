@@ -21,7 +21,7 @@ KEY_FILE = os.environ.get("TRIP_AGENT_KEY_FILE", "")
 MODEL = os.environ.get("TRIP_AGENT_MODEL", "deepseek-flash")
 API_URL = "https://api.deepseek.com/chat/completions"
 MAX_BODY = 24_000
-MAX_OUTPUT = 7_000
+MAX_OUTPUT = 12_000
 RATE_WINDOW = 60
 RATE_LIMIT = 8
 _calls: dict[str, list[float]] = {}
@@ -79,7 +79,7 @@ def trip_dates(start_raw: object, end_raw: object, allow_past: bool = False) -> 
     return start_text, end_text, duration
 
 
-def clean_day(raw: object, expected: int) -> dict:
+def clean_day(raw: object, expected: int, complete: bool = False, overnight: bool = False) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("行程日期格式不正确")
     day = integer(raw.get("day"), expected, expected, "日期")
@@ -111,28 +111,76 @@ def clean_day(raw: object, expected: int) -> dict:
             raise ValueError(f"第 {day} 天活动时间冲突：{earlier['place']} 与 {later['place']}")
     if len({a["place"] for a in cleaned}) != len(cleaned):
         raise ValueError(f"第 {day} 天有重复地点")
-    return {"day": day, "title": title, "transport_cost": transport, "activities": cleaned}
+    meals = raw.get("meals", [] if not complete else None)
+    if not isinstance(meals, list) or len(meals) > 3 or (complete and not meals):
+        raise ValueError(f"第 {day} 天应安排 1–3 餐")
+    clean_meals = []
+    for meal in meals:
+        if not isinstance(meal, dict):
+            raise ValueError("餐饮格式不正确")
+        meal_type = text(meal.get("meal_type"), 10, "餐别")
+        at = text(meal.get("time"), 5, "用餐时间")
+        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", at):
+            raise ValueError("用餐时间应为 HH:MM")
+        clean_meals.append({"meal_type": meal_type, "time": at,
+            "place": text(meal.get("place"), 90, "用餐地点"),
+            "description": text(meal.get("description"), 180, "餐饮说明"),
+            "cost": integer(meal.get("cost"), 0, 20_000, "餐饮费用")})
+    if len({m["meal_type"] for m in clean_meals}) != len(clean_meals):
+        raise ValueError(f"第 {day} 天有重复餐别")
+    lodging = raw.get("lodging")
+    if lodging is not None:
+        if not isinstance(lodging, dict):
+            raise ValueError("住宿格式不正确")
+        lodging = {"name": text(lodging.get("name"), 90, "住宿建议"),
+            "area": text(lodging.get("area"), 80, "住宿区域"),
+            "description": text(lodging.get("description"), 180, "住宿说明"),
+            "cost": integer(lodging.get("cost"), 0, 30_000, "住宿费用")}
+    if complete and overnight and lodging is None:
+        raise ValueError(f"第 {day} 天缺少住宿安排")
+    if complete and not overnight and lodging is not None:
+        raise ValueError(f"第 {day} 天为返程日，住宿应为空")
+    legs = raw.get("travel_legs", [] if not complete else None)
+    if not isinstance(legs, list) or len(legs) > 2:
+        raise ValueError("往返交通格式不正确")
+    clean_legs = []
+    for leg in legs:
+        if not isinstance(leg, dict):
+            raise ValueError("往返交通格式不正确")
+        clean_legs.append({"phase": text(leg.get("phase"), 12, "交通阶段"),
+            "mode": text(leg.get("mode"), 30, "交通方式"),
+            "from": text(leg.get("from"), 60, "交通起点"),
+            "to": text(leg.get("to"), 60, "交通终点"),
+            "description": text(leg.get("description"), 180, "交通说明"),
+            "cost": integer(leg.get("cost"), 0, 50_000, "往返交通费用"),
+            "duration_minutes": integer(leg.get("duration_minutes"), 0, 3_000, "交通时长")})
+    return {"day": day, "title": title, "transport_cost": transport,
+        "transport_plan": text(raw.get("transport_plan", "市内交通方式待确认"), 180, "市内交通方案"),
+        "activities": cleaned, "meals": clean_meals, "lodging": lodging, "travel_legs": clean_legs}
 
 
 def estimated_cost(days: list[dict]) -> int:
-    return sum(day["transport_cost"] + sum(item["cost"] for item in day["activities"]) for day in days)
+    return sum(day["transport_cost"] + sum(item["cost"] for item in day["activities"])
+        + sum(meal["cost"] for meal in day.get("meals", []))
+        + (day.get("lodging") or {}).get("cost", 0)
+        + sum(leg["cost"] for leg in day.get("travel_legs", [])) for day in days)
 
 
 def check_budget(days: list[dict], budget: int, maximum: int | None = None) -> dict:
     total = estimated_cost(days)
     if total > budget:
-        raise ValueError(f"活动与市内交通估算 {total} 元超过预算 {budget} 元")
+        raise ValueError(f"行程总估算 {total} 元超过预算 {budget} 元")
     if maximum is not None and total > maximum:
-        raise ValueError(f"活动与市内交通估算从 {maximum} 元增加到 {total} 元")
+        raise ValueError(f"行程总估算从 {maximum} 元增加到 {total} 元")
     return {"estimated_cost": total, "budget": budget, "within_budget": True,
             "cost_not_increased": maximum is None or total <= maximum}
 
 
 SYSTEM = """你是中文旅行行程规划助手。只输出一个有效 JSON 对象，不要 Markdown。
-行程是供规划参考的建议，不要声称已查询实时开放时间、路线或价格；地点尽量选真实且同日相近的位置。
-每项活动的 cost 是人民币粗略估算，不含住宿和往返交通。根据偏好和预算安排每天 2–4 项活动，时间合理，不重复景点。
-活动格式示例：{"time":"09:30","place":"人民公园","description":"喝茶散步，出行前核对营业信息","cost":20,"category":"体验","duration_minutes":90}。
-每日格式示例：{"day":1,"title":"初见城市","transport_cost":30,"activities":[上述活动对象]}。"""
+行程是供规划参考的建议，绝不声称已查询实时票价、房价、车次、开放时间或道路状况。不要编造酒店房源、车次号或航班号；住宿建议可以写区域或常见酒店类型。
+所有 cost 都是人民币全体旅客合计粗略估算，必须包含景点活动、每日餐饮、住宿、市内交通和往返交通，且不能重复计算。
+活动 cost 只含门票或体验，不含餐饮；meals 中单列用餐。住宿安排在每个过夜日，返程日 lodging 为 null。travel_legs 用于跨城去程和返程，若出发地与目的地相同可为空。
+每天安排 1–4 项活动和 1–3 餐，地点尽量真实且相近，活动时间不得重叠。"""
 
 
 def deepseek(messages: list[dict]) -> dict:
@@ -174,6 +222,7 @@ def deepseek(messages: list[dict]) -> dict:
 
 
 def generate(data: dict) -> dict:
+    origin = text(data.get("origin"), 40, "出发城市")
     destination = text(data.get("destination"), 40, "目的地")
     start_date, end_date, duration = trip_dates(data.get("start_date"), data.get("end_date"))
     if data.get("duration") != duration:
@@ -182,12 +231,20 @@ def generate(data: dict) -> dict:
     budget = integer(data.get("budget"), 100, 100_000, "预算")
     preferences = text(data.get("preferences", ""), 200, "旅行偏好", required=False)
     custom_requirements = text(data.get("custom_requirements", ""), 300, "自定义要求", required=False)
-    prompt = (f"请为目的地{destination}、{start_date}至{end_date}共{duration}天、{party_size}人、全员总预算人民币{budget}元、"
-              f"偏好{preferences or '随心探索'}生成逐日旅行计划。额外要求：{custom_requirements or '无'}。预算为所有人整个旅行的上限，"
-              "请尽量控制活动和市内交通估算费用。只输出 JSON："
-              '{"days":[{"day":1,"title":"...","transport_cost":30,"activities":[{"time":"09:30","place":"...","description":"...","cost":0,"category":"景点","duration_minutes":90}]}],"summary":"一句话说明规划思路"}。'
-              f"days 必须恰好有 {duration} 项，day 从 1 连续编号。每项 cost 和每日 transport_cost 都必须是 {party_size} 人合计，不是人均费用。"
-              "不得把估算费用写成已核实的实时票价；住宿、城际车票、机票均未查询，不应编造具体价格。")
+    prompt = (f"请为从{origin}出发、前往{destination}、{start_date}至{end_date}共{duration}天、{party_size}人、"
+              f"全员总预算人民币{budget}元、偏好{preferences or '随心探索'}生成完整旅行计划。额外要求：{custom_requirements or '无'}。"
+              "预算是所有人全程费用上限，必须同时覆盖景点活动、每日餐饮、住宿、市内交通、往返交通。"
+              "只输出 JSON，结构如下："
+              '{"days":[{"day":1,"title":"...","transport_cost":60,"transport_plan":"地铁与步行，费用为全员估算",'
+              '"activities":[{"time":"09:30","place":"...","description":"...","cost":0,"category":"景点","duration_minutes":90}],'
+              '"meals":[{"meal_type":"午餐","time":"12:30","place":"...","description":"...","cost":100}],'
+              '"lodging":{"name":"市中心经济型酒店","area":"...","description":"建议住在地铁站附近，具体房源待核实","cost":300},'
+              '"travel_legs":[{"phase":"去程","mode":"高铁","from":"...","to":"...","description":"建议预留车程，实际班次待查","cost":400,"duration_minutes":180}]}],'
+              '"summary":"一句话说明规划思路"}。'
+              f"days 必须恰好有 {duration} 项，day 从 1 连续编号。第1天安排去程，最后1天安排返程；"
+              "如果出发城市与目的地相同，往返交通可为空。除最后一天外，每天必须有 lodging；最后一天 lodging 必须为 null。"
+              f"所有 cost 和 transport_cost 均为 {party_size} 人合计，且费用总和不得超过 {budget} 元。"
+              "不要提供未经核实的具体酒店房价、车票价或车次，把金额写成规划估算。")
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
     for attempt in range(2):
         result = deepseek(messages)
@@ -195,14 +252,19 @@ def generate(data: dict) -> dict:
             raw_days = result.get("days")
             if not isinstance(raw_days, list) or len(raw_days) != duration:
                 raise ValueError("返回的日期数量与请求不符")
-            days = [clean_day(raw, n) for n, raw in enumerate(raw_days, 1)]
+            days = [clean_day(raw, n, complete=True, overnight=n < duration) for n, raw in enumerate(raw_days, 1)]
+            if origin != destination:
+                if not any(leg["phase"] == "去程" for leg in days[0]["travel_legs"]):
+                    raise ValueError("缺少去程交通安排")
+                if not any(leg["phase"] == "返程" for leg in days[-1]["travel_legs"]):
+                    raise ValueError("缺少返程交通安排")
             checks = check_budget(days, budget)
             summary = text(result.get("summary", "已根据偏好生成行程"), 160, "规划说明")
             return {"days": days, "summary": summary, "checks": checks, "model": MODEL}
         except ValueError as error:
             if attempt:
                 raise RuntimeError(f"AI 行程未通过约束检查：{error}") from error
-            messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请重新输出完整 JSON，修正时间和预算。"})
+            messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请重新输出完整 JSON，补齐每日餐饮、过夜住宿、往返交通并修正预算。"})
 
 
 def referenced_days(instruction: str, duration: int, start_date: str | None = None) -> set[int]:
@@ -230,6 +292,10 @@ def revise(data: dict) -> dict:
     if not isinstance(trip, dict):
         raise ValueError("行程格式不正确")
     destination = text(trip.get("destination"), 40, "目的地")
+    origin = text(trip.get("origin", destination), 40, "出发城市")
+    complete_plan = trip.get("complete_plan", False)
+    if not isinstance(complete_plan, bool):
+        raise ValueError("行程类型格式不正确")
     duration = integer(trip.get("duration"), 1, 10, "旅行天数")
     party_size = integer(trip.get("party_size", 1), 1, 12, "出行人数")
     start_date = trip.get("start_date")
@@ -243,7 +309,7 @@ def revise(data: dict) -> dict:
     raw_days = trip.get("days")
     if not isinstance(raw_days, list) or len(raw_days) != duration:
         raise ValueError("现有行程日期数量不正确")
-    days = [clean_day(raw, n) for n, raw in enumerate(raw_days, 1)]
+    days = [clean_day(raw, n, complete=complete_plan, overnight=n < duration) for n, raw in enumerate(raw_days, 1)]
     instruction = text(data.get("instruction"), 300, "调整要求")
     raw_protected = data.get("protected_days", [])
     if not isinstance(raw_protected, list) or len(raw_protected) > duration:
@@ -262,14 +328,18 @@ def revise(data: dict) -> dict:
     before_total = estimated_cost(days)
     instruction_context = f"只修改第 {','.join(map(str, sorted(targets)))} 天。" if targets else "可根据要求修改相关日期。"
     instruction_context += f"第 {','.join(map(str, sorted(protected)))} 天必须保持完全不变。" if protected else ""
-    instruction_context += f"修改后活动与市内交通费用不得超过当前 {before_total} 元。" if keep_cost else ""
-    prompt = (f"现有{destination}{duration}日行程，出发日期{start_date or '未指定'}，{party_size}人，总预算人民币{budget}元。"
+    instruction_context += f"修改后全程总费用不得超过当前 {before_total} 元。" if keep_cost else ""
+    prompt = (f"现有从{origin}到{destination}的{duration}日行程，出发日期{start_date or '未指定'}，{party_size}人，总预算人民币{budget}元。"
               f"用户要求：{instruction}。{instruction_context}"
               "请根据用户要求只返回需要改变的日期，未改变的日期不要放进 updates。"
               "请尽量保持原地点、预算和其余日期不变，遵守用户明确的保留条件。"
-              f"活动及市内交通费用均是 {party_size} 人合计；不得声称费用是已核实的实时价格。"
+              f"所有费用均是 {party_size} 人合计估算，必须包含景点活动、餐饮、住宿、市内及往返交通；不得声称是实时价格。"
+              "每个 updates 项必须包含该日期完整的 activities、meals、lodging、transport_cost、transport_plan、travel_legs，保留未要求变更的细节。"
               "只输出 JSON："
-              '{"updates":[{"day":2,"title":"...","transport_cost":30,"activities":[{"time":"10:30","place":"...","description":"...","cost":0,"category":"景点","duration_minutes":90}]}],"summary":"一句话说明改动"}。'
+              '{"updates":[{"day":2,"title":"...","transport_cost":30,"transport_plan":"地铁与步行",'
+              '"activities":[{"time":"10:30","place":"...","description":"...","cost":0,"category":"景点","duration_minutes":90}],'
+              '"meals":[{"meal_type":"午餐","time":"12:30","place":"...","description":"...","cost":100}],'
+              '"lodging":null,"travel_legs":[]}],"summary":"一句话说明改动"}。'
               "现有行程 JSON：" + json.dumps(days, ensure_ascii=False))
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
     for attempt in range(2):
@@ -286,8 +356,13 @@ def revise(data: dict) -> dict:
                 n = raw["day"]
                 if n in seen or not 1 <= n <= duration or n in protected or (targets and n not in targets):
                     raise ValueError("修改了未指定或已保护的日期")
-                patched[n - 1] = clean_day(raw, n)
+                patched[n - 1] = clean_day(raw, n, complete=complete_plan, overnight=n < duration)
                 seen.add(n)
+            if complete_plan and origin != destination:
+                if not any(leg["phase"] == "去程" for leg in patched[0]["travel_legs"]):
+                    raise ValueError("缺少去程交通安排")
+                if not any(leg["phase"] == "返程" for leg in patched[-1]["travel_legs"]):
+                    raise ValueError("缺少返程交通安排")
             if patched == days:
                 raise ValueError("行程没有实际变化")
             checks = check_budget(patched, budget, before_total if keep_cost else None)
