@@ -2,6 +2,43 @@
 const demoRevise = revise;
 const baseRenderTrip = renderTrip;
 const cleanSummary = value => String(value || '').replace(/[。！？!?.]+$/u, '');
+const weatherPending = new Set();
+const weatherNames = code => code == null ? '天气未知' : code === 0 ? '晴' : code <= 3 ? '多云' : code <= 48 ? '雾' : code <= 67 ? '雨' : code <= 77 ? '雪' : code <= 82 ? '阵雨' : code <= 86 ? '阵雪' : code <= 99 ? '雷雨' : '天气未知';
+const addDays = (iso, days) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+const dayDate = (trip, day) => trip.start_date ? addDays(trip.start_date, day - 1) : '';
+const dateLabel = iso => iso ? `${Number(iso.slice(5, 7))}月${Number(iso.slice(8, 10))}日` : '';
+
+function updateWeatherCard(trip) {
+  const card = document.querySelector('.weather-card');
+  if (!card || !trip.start_date) return;
+  const date = dayDate(trip, (trip.days[selected] || trip.days[0]).day);
+  const value = trip.weather?.days?.[date];
+  if (value) {
+    card.dataset.kind = 'forecast';
+    const icon = value.code >= 71 && value.code <= 86 ? '❄' : value.code >= 51 ? '☂' : value.code >= 45 ? '◌' : '☀';
+    card.innerHTML = `<strong>${icon} ${esc(dateLabel(date))} · ${esc(weatherNames(value.code))}</strong><span>${esc(value.low)}–${esc(value.high)}°C</span><span>降水概率 ${esc(value.rain ?? '—')}%</span><small>Open-Meteo 预报，出行前请复查</small>`;
+  } else {
+    card.dataset.kind = 'unavailable';
+    card.textContent = trip.weather?.status === 'location_not_found' ? '未找到目的地天气位置，请核对城市名称。' : trip.weather_error || (!trip.weather_checked_at ? '正在查看天气预报…' : '该日期暂无天气预报；Open-Meteo 最多提供未来 16 天。');
+  }
+}
+
+async function ensureWeather(trip) {
+  if (!trip.start_date || weatherPending.has(trip.id) || (trip.weather_checked_at && Date.now() - trip.weather_checked_at < 1800000)) return;
+  if (trip.end_date < new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'})) return;
+  weatherPending.add(trip.id);
+  try {
+    trip.weather = await apiPost('/api/weather/forecast', {destination:trip.destination, start_date:trip.start_date, end_date:trip.end_date});
+    trip.weather_error = '';
+  } catch (error) {
+    trip.weather_error = `天气暂时无法读取：${error.message}`;
+  } finally {
+    trip.weather_checked_at = Date.now();
+    weatherPending.delete(trip.id);
+    persistTripState();
+    if (current?.id === trip.id) updateWeatherCard(trip);
+  }
+}
 
 async function apiPost(path, body) {
   let response;
@@ -27,6 +64,13 @@ renderTrip = function () {
   if (!current) return;
   const label = document.querySelector('.trip-head p');
   if (label) label.textContent = `偏好：${current.preferences || '随心探索'} · ${current.source === 'deepseek' ? 'DeepSeek AI 规划' : '本地规则示例'}`;
+  if (current.start_date) {
+    label?.insertAdjacentHTML('afterend', `<p class="trip-meta">${esc(current.start_date)} 至 ${esc(current.end_date)} · ${esc(current.party_size || 1)} 人 · 全员活动交通预算</p>`);
+    document.querySelectorAll('.day-tab').forEach((button, i) => button.insertAdjacentHTML('beforeend', `<small>${esc(dateLabel(dayDate(current, i + 1)))}</small>`));
+    document.querySelector('.day-title').insertAdjacentHTML('afterend', '<div class="weather-card" role="status">正在查看天气预报…</div>');
+    updateWeatherCard(current);
+    ensureWeather(current);
+  }
   const help = document.querySelector('.assistant-box p');
   if (help && current.source === 'deepseek') help.textContent = '告诉助手想调整哪一天、希望保留什么，以及预算或节奏要求。仅更新相关日期，可撤销上次修改。';
   if (current.source === 'deepseek') renderCopilotControls(current);
@@ -68,25 +112,47 @@ function renderCopilotControls(trip) {
   guards.after(history);
 };
 
+function selectedPreferences() { return [...document.querySelectorAll('[data-preference][aria-pressed="true"]')].map(button => button.dataset.preference).join('、'); }
+function setPreferences(values) { document.querySelectorAll('[data-preference]').forEach(button => { const active = values.includes(button.dataset.preference); button.setAttribute('aria-pressed', String(active)); }); }
+document.querySelectorAll('[data-preference]').forEach(button => button.onclick = () => button.setAttribute('aria-pressed', String(button.getAttribute('aria-pressed') !== 'true')));
+const today = new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'});
+$('start-date').min = today;
+$('end-date').min = today;
+$('start-date').max = addDays(today, 365);
+$('end-date').max = addDays(today, 374);
+$('start-date').value = addDays(today, 7);
+$('end-date').value = addDays(today, 9);
+$('start-date').onchange = () => { $('end-date').min = $('start-date').value; if ($('end-date').value < $('start-date').value) $('end-date').value = addDays($('start-date').value, 2); };
+document.querySelectorAll('[data-preset]').forEach(button => button.onclick = () => {
+  $('destination').value = button.dataset.preset;
+  setPreferences({成都:['美食','Citywalk','慢节奏'],上海:['博物馆','Citywalk','摄影'],杭州:['自然风光','慢节奏','摄影']}[button.dataset.preset] || []);
+  $('destination').focus();
+});
+
 $('plan-form').onsubmit = async event => {
   event.preventDefault();
   const destination = $('destination').value.trim();
-  const duration = Number($('days').value);
+  const start_date = $('start-date').value;
+  const end_date = $('end-date').value;
+  const duration = Math.round((Date.parse(`${end_date}T00:00:00Z`) - Date.parse(`${start_date}T00:00:00Z`)) / 86400000) + 1;
+  const party_size = Number($('party-size').value);
   const budget = Number($('budget').value);
-  const preferences = $('preferences').value.trim();
+  const preferences = selectedPreferences();
+  const custom_requirements = $('custom-requirements').value.trim();
   if (!destination) return toast('请输入目的地');
-  if (!Number.isInteger(duration) || duration < 1 || duration > 10) return toast('天数应为 1–10 天');
+  if (!start_date || !end_date || start_date < today || !Number.isInteger(duration) || duration < 1 || duration > 10) return toast('请选择未来 1–10 天的日期范围');
+  if (!Number.isInteger(party_size) || party_size < 1 || party_size > 12) return toast('人数应为 1–12 人');
   if (!Number.isInteger(budget) || budget < 100 || budget > 100000) return toast('预算应为 100–100000 元');
   const button = $('generate-btn');
   button.disabled = true;
   button.innerHTML = 'DeepSeek 正在规划…';
   try {
-    const result = await apiPost('/api/trips/generate', {destination, duration, budget, preferences});
+    const result = await apiPost('/api/trips/generate', {destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements});
     const trip = total({
-      id: crypto.randomUUID(), destination, duration, budget, preferences,
+      id: crypto.randomUUID(), destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements,
       source: 'deepseek', previous: null, days: result.days,
       protected_days: [], keep_cost: false, conversation: [],
-      data_note: `DeepSeek 规划参考：${cleanSummary(result.summary)}。地点、开放时间、费用和路线尚未实时核验；费用不含住宿与往返交通。`
+      data_note: `DeepSeek 规划参考：${cleanSummary(result.summary)}。活动及市内交通为 ${party_size} 人合计估算；景点票价、住宿、往返车票及开放时间尚未实时核验。`
     });
     selected = 0;
     save(trip);
@@ -111,7 +177,7 @@ revise = async function (event) {
   const before = copy(current);
   try {
     const result = await apiPost('/api/trips/revise', {
-      trip: {destination: before.destination, duration: before.duration, budget: before.budget, days: before.days},
+      trip: {destination: before.destination, start_date: before.start_date, duration: before.duration, party_size: before.party_size || 1, budget: before.budget, days: before.days},
       instruction, protected_days: before.protected_days || [], keep_cost: !!before.keep_cost
     });
     if (current?.id !== before.id) return toast('当前行程已切换，请在新行程中重新提交调整');
@@ -148,7 +214,7 @@ function showRevisionPreview(before, result, instruction, submitButton) {
     const old = copy(before); old.previous = null;
     current.days = result.days;
     current.previous = old;
-    current.data_note = `DeepSeek 调整：${cleanSummary(result.summary)}。地点、开放时间、费用和路线尚未实时核验；费用不含住宿与往返交通。`;
+    current.data_note = `DeepSeek 调整：${cleanSummary(result.summary)}。活动及市内交通为 ${current.party_size || 1} 人合计估算；景点票价、住宿、往返车票及开放时间尚未实时核验。`;
     current.conversation = [...(current.conversation || []), {role:'user', text:instruction}, {role:'agent', text:result.summary}].slice(-12);
     save(total(current));
     toast(`已应用第 ${result.changed_days.join('、')} 天的修改，可撤销`);
@@ -161,7 +227,7 @@ fetch('/api/health', {cache:'no-store'})
   .then(status => {
     if (status?.ready) {
       document.querySelector('.nav-tag').innerHTML = '<i class="status-dot"></i> DeepSeek AI 已连接';
-      document.querySelector('.form-footnote').textContent = '由 DeepSeek 生成 · 结果保存在当前浏览器 · 地点和价格请在出行前核对';
+      document.querySelector('.form-footnote').textContent = 'DeepSeek 规划 · Open-Meteo 天气 · 景点、住宿和车票价格未实时核验';
     } else {
       document.querySelector('.nav-tag').innerHTML = '<i class="status-dot status-off"></i> AI 服务未就绪';
     }

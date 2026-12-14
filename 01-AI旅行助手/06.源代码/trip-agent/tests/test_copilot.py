@@ -1,5 +1,7 @@
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import server
 
@@ -19,6 +21,22 @@ def day(number, first="09:00", cost=20):
 
 
 class CopilotValidationTests(unittest.TestCase):
+    def test_date_range_and_group_budget_reach_model(self):
+        start = datetime.now(ZoneInfo("Asia/Shanghai")).date() + timedelta(days=4)
+        end = start + timedelta(days=1)
+        payload = {"destination": "成都", "start_date": start.isoformat(), "end_date": end.isoformat(),
+                   "duration": 2, "party_size": 3, "budget": 500, "preferences": "美食、博物馆",
+                   "custom_requirements": "少走路"}
+        with patch.object(server, "deepseek", return_value={"days": [day(1), day(2)], "summary": "轻松游"}) as mocked:
+            result = server.generate(payload)
+        prompt = mocked.call_args.args[0][1]["content"]
+        self.assertIn("3人", prompt)
+        self.assertIn("少走路", prompt)
+        self.assertIn(start.isoformat(), prompt)
+        self.assertEqual(result["checks"]["estimated_cost"], 80)
+        with self.assertRaisesRegex(ValueError, "1–10 天"):
+            server.trip_dates(start.isoformat(), (start + timedelta(days=10)).isoformat())
+
     def test_time_conflict_is_rejected(self):
         item = day(1)
         item["activities"][1]["time"] = "09:30"
@@ -33,6 +51,8 @@ class CopilotValidationTests(unittest.TestCase):
 
     def test_protected_day_in_natural_language(self):
         self.assertEqual(server.protected_days_in("保留第一天，第二天晚点出发", 3), {1})
+        self.assertEqual(server.protected_days_in("保留12月21日，12月22日晚点出发", 3, "2026-12-21"), {1})
+        self.assertEqual(server.referenced_days("12月22日晚点出发", 3, "2026-12-21"), {2})
 
     def test_revise_retries_and_preserves_locked_day(self):
         original = [day(1), day(2)]

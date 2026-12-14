@@ -63,7 +63,7 @@ async function openDayRoute(card, trip, day) {
     activeRouteMap.fitBounds(L.latLngBounds(route.points.map(point => [point.lat, point.lon])), {padding:[28,28], maxZoom:14});
     if (route.points.length === 1) activeRouteMap.setZoom(14);
     summary.textContent = route.kind === 'walking'
-      ? `已标记 ${route.points.length} 个地点 · 步行道路参考约 ${route.distance_km} 公里 · 路线来源：OSRM`
+      ? `已标记 ${route.points.length} 个地点 · 步行道路参考约 ${route.distance_km} 公里${route.duration_min != null ? `、${route.duration_min} 分钟` : ''} · 路线来源：OSRM`
       : `已标记 ${route.points.length} 个地点 · 灰色虚线仅表示游览顺序，暂无可用道路路线`;
     button.disabled = false;
     button.textContent = '收起地图 ↑';

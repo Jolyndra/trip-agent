@@ -8,9 +8,12 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import date, datetime, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 WEB = Path(__file__).with_name("web")
@@ -25,6 +28,7 @@ _calls: dict[str, list[float]] = {}
 _lock = threading.Lock()
 _slots = threading.BoundedSemaphore(2)
 _map_cache: dict[str, dict] = {}
+_weather_cache: dict[str, tuple[float, dict]] = {}
 
 
 def coordinate(value: object, minimum: float, maximum: float) -> float:
@@ -55,6 +59,24 @@ def integer(value: object, minimum: int, maximum: int, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
         raise ValueError(f"{name}应为 {minimum}–{maximum}")
     return value
+
+
+def trip_dates(start_raw: object, end_raw: object, allow_past: bool = False) -> tuple[str, str, int]:
+    start_text = text(start_raw, 10, "出发日期")
+    end_text = text(end_raw, 10, "结束日期")
+    try:
+        start, end = date.fromisoformat(start_text), date.fromisoformat(end_text)
+    except ValueError as error:
+        raise ValueError("日期应为 YYYY-MM-DD") from error
+    if start.isoformat() != start_text or end.isoformat() != end_text:
+        raise ValueError("日期应为 YYYY-MM-DD")
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+    if (start < today and not allow_past) or start > today + timedelta(days=365):
+        raise ValueError("出发日期应在今天至一年内")
+    duration = (end - start).days + 1
+    if not 1 <= duration <= 10:
+        raise ValueError("旅行日期范围应为 1–10 天，包含结束日期")
+    return start_text, end_text, duration
 
 
 def clean_day(raw: object, expected: int) -> dict:
@@ -153,14 +175,19 @@ def deepseek(messages: list[dict]) -> dict:
 
 def generate(data: dict) -> dict:
     destination = text(data.get("destination"), 40, "目的地")
-    duration = integer(data.get("duration"), 1, 10, "旅行天数")
+    start_date, end_date, duration = trip_dates(data.get("start_date"), data.get("end_date"))
+    if data.get("duration") != duration:
+        raise ValueError("日期范围与旅行天数不一致")
+    party_size = integer(data.get("party_size"), 1, 12, "出行人数")
     budget = integer(data.get("budget"), 100, 100_000, "预算")
     preferences = text(data.get("preferences", ""), 200, "旅行偏好", required=False)
-    prompt = (f"请为目的地{destination}、{duration}天、总预算人民币{budget}元、"
-              f"偏好{preferences or '随心探索'}生成逐日旅行计划。预算为整个旅行上限，"
+    custom_requirements = text(data.get("custom_requirements", ""), 300, "自定义要求", required=False)
+    prompt = (f"请为目的地{destination}、{start_date}至{end_date}共{duration}天、{party_size}人、全员总预算人民币{budget}元、"
+              f"偏好{preferences or '随心探索'}生成逐日旅行计划。额外要求：{custom_requirements or '无'}。预算为所有人整个旅行的上限，"
               "请尽量控制活动和市内交通估算费用。只输出 JSON："
               '{"days":[{"day":1,"title":"...","transport_cost":30,"activities":[{"time":"09:30","place":"...","description":"...","cost":0,"category":"景点","duration_minutes":90}]}],"summary":"一句话说明规划思路"}。'
-              f"days 必须恰好有 {duration} 项，day 从 1 连续编号。")
+              f"days 必须恰好有 {duration} 项，day 从 1 连续编号。每项 cost 和每日 transport_cost 都必须是 {party_size} 人合计，不是人均费用。"
+              "不得把估算费用写成已核实的实时票价；住宿、城际车票、机票均未查询，不应编造具体价格。")
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
     for attempt in range(2):
         result = deepseek(messages)
@@ -178,17 +205,23 @@ def generate(data: dict) -> dict:
             messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请重新输出完整 JSON，修正时间和预算。"})
 
 
-def referenced_days(instruction: str, duration: int) -> set[int]:
+def referenced_days(instruction: str, duration: int, start_date: str | None = None) -> set[int]:
     digits = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
     numbers = {int(s) if s.isdigit() else digits[s] for s in re.findall(r"第\s*([一二三四五六七八九十\d]+)\s*天", instruction) if s.isdigit() or s in digits}
+    if start_date:
+        start = date.fromisoformat(start_date)
+        for n in range(1, duration + 1):
+            day = start + timedelta(days=n - 1)
+            if day.isoformat() in instruction or re.search(rf"(?<!\d)0?{day.month}\s*月\s*0?{day.day}\s*日", instruction):
+                numbers.add(n)
     return {n for n in numbers if 1 <= n <= duration}
 
 
-def protected_days_in(instruction: str, duration: int) -> set[int]:
+def protected_days_in(instruction: str, duration: int, start_date: str | None = None) -> set[int]:
     protected = set()
     for clause in re.split(r"[，,。；;]", instruction):
         if re.search(r"保留|保持不变|不要改|别改|不修改|不变", clause):
-            protected.update(referenced_days(clause, duration))
+            protected.update(referenced_days(clause, duration, start_date))
     return protected
 
 
@@ -198,6 +231,14 @@ def revise(data: dict) -> dict:
         raise ValueError("行程格式不正确")
     destination = text(trip.get("destination"), 40, "目的地")
     duration = integer(trip.get("duration"), 1, 10, "旅行天数")
+    party_size = integer(trip.get("party_size", 1), 1, 12, "出行人数")
+    start_date = trip.get("start_date")
+    if start_date is not None:
+        start_date = text(start_date, 10, "出发日期")
+        try:
+            date.fromisoformat(start_date)
+        except ValueError as error:
+            raise ValueError("出发日期格式不正确") from error
     budget = integer(trip.get("budget"), 100, 100_000, "预算")
     raw_days = trip.get("days")
     if not isinstance(raw_days, list) or len(raw_days) != duration:
@@ -210,8 +251,8 @@ def revise(data: dict) -> dict:
     protected = set()
     for item in raw_protected:
         protected.add(integer(item, 1, duration, "保护日期"))
-    protected.update(protected_days_in(instruction, duration))
-    targets = referenced_days(instruction, duration) - protected
+    protected.update(protected_days_in(instruction, duration, start_date))
+    targets = referenced_days(instruction, duration, start_date) - protected
     if len(protected) == duration:
         raise ValueError("所有日期都已保护，请先解除至少一天的保护")
     keep_cost = data.get("keep_cost", False)
@@ -222,10 +263,11 @@ def revise(data: dict) -> dict:
     instruction_context = f"只修改第 {','.join(map(str, sorted(targets)))} 天。" if targets else "可根据要求修改相关日期。"
     instruction_context += f"第 {','.join(map(str, sorted(protected)))} 天必须保持完全不变。" if protected else ""
     instruction_context += f"修改后活动与市内交通费用不得超过当前 {before_total} 元。" if keep_cost else ""
-    prompt = (f"现有{destination}{duration}日行程，总预算人民币{budget}元。"
+    prompt = (f"现有{destination}{duration}日行程，出发日期{start_date or '未指定'}，{party_size}人，总预算人民币{budget}元。"
               f"用户要求：{instruction}。{instruction_context}"
               "请根据用户要求只返回需要改变的日期，未改变的日期不要放进 updates。"
               "请尽量保持原地点、预算和其余日期不变，遵守用户明确的保留条件。"
+              f"活动及市内交通费用均是 {party_size} 人合计；不得声称费用是已核实的实时价格。"
               "只输出 JSON："
               '{"updates":[{"day":2,"title":"...","transport_cost":30,"activities":[{"time":"10:30","place":"...","description":"...","cost":0,"category":"景点","duration_minutes":90}]}],"summary":"一句话说明改动"}。'
               "现有行程 JSON：" + json.dumps(days, ensure_ascii=False))
@@ -295,7 +337,7 @@ def route_map(data: dict) -> dict:
         if math.hypot(dx, dy) > 100:
             raise RuntimeError("地点位置相距过远，无法绘制可靠的当日路线")
     result = {"points": points, "path": [[point["lat"], point["lon"]] for point in points],
-              "kind": "sequence", "distance_km": None, "source": "AI 估算地点坐标"}
+              "kind": "sequence", "distance_km": None, "duration_min": None, "source": "AI 估算地点坐标"}
     if len(points) >= 2:
         pairs = ";".join(f'{point["lon"]},{point["lat"]}' for point in points)
         url = f"https://routing.openstreetmap.de/routed-foot/route/v1/driving/{pairs}?overview=simplified&geometries=geojson&steps=false"
@@ -311,6 +353,8 @@ def route_map(data: dict) -> dict:
                     result["path"] = [[round(lat, 6), round(lon, 6)] for lon, lat in line]
                     result["kind"] = "walking"
                     result["distance_km"] = round(paths[0]["distance"] / 1000, 1)
+                    duration_seconds = paths[0].get("duration")
+                    result["duration_min"] = round(duration_seconds / 60) if isinstance(duration_seconds, (int, float)) else None
                     result["source"] = "OSRM 步行道路参考"
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
             pass
@@ -319,6 +363,45 @@ def route_map(data: dict) -> dict:
             _map_cache.pop(next(iter(_map_cache)))
         _map_cache[cache_key] = result
     return result
+
+
+def weather_forecast(data: dict) -> dict:
+    destination = text(data.get("destination"), 40, "目的地")
+    start_date, end_date, _ = trip_dates(data.get("start_date"), data.get("end_date"), allow_past=True)
+    cache_key = destination.casefold()
+    with _lock:
+        cached = _weather_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] < 1800:
+            forecast = cached[1]
+        else:
+            forecast = None
+    if forecast is None:
+        query = urllib.parse.urlencode({"name": destination, "count": 1, "language": "zh", "format": "json"})
+        request = urllib.request.Request(f"https://geocoding-api.open-meteo.com/v1/search?{query}", headers={"User-Agent": "TripAgentCourseDemo/1.0"})
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                locations = json.load(response).get("results") or []
+            if not locations:
+                return {"status": "location_not_found", "days": {}, "source": "Open-Meteo"}
+            location = locations[0]
+            params = urllib.parse.urlencode({"latitude": location["latitude"], "longitude": location["longitude"],
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "timezone": "auto", "forecast_days": 16})
+            request = urllib.request.Request(f"https://api.open-meteo.com/v1/forecast?{params}", headers={"User-Agent": "TripAgentCourseDemo/1.0"})
+            with urllib.request.urlopen(request, timeout=12) as response:
+                values = json.load(response).get("daily") or {}
+        except (urllib.error.URLError, TimeoutError, KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("天气服务暂时不可用，请稍后再试") from error
+        forecast = {day: {"code": code, "high": high, "low": low, "rain": rain}
+                    for day, code, high, low, rain in zip(values.get("time", []), values.get("weather_code", []),
+                        values.get("temperature_2m_max", []), values.get("temperature_2m_min", []),
+                        values.get("precipitation_probability_max", []))}
+        with _lock:
+            if len(_weather_cache) >= 128:
+                _weather_cache.pop(next(iter(_weather_cache)))
+            _weather_cache[cache_key] = (time.monotonic(), forecast)
+    return {"status": "ok", "days": {day: value for day, value in forecast.items() if start_date <= day <= end_date},
+            "source": "Open-Meteo", "coverage": "未来最多16天；天气预报可能变化"}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -349,7 +432,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:
-        if self.path not in ("/api/trips/generate", "/api/trips/revise", "/api/map/day"):
+        if self.path not in ("/api/trips/generate", "/api/trips/revise", "/api/map/day", "/api/weather/forecast"):
             self.json_response(404, {"error": "接口不存在"})
             return
         origin = self.headers.get("Origin")
@@ -379,8 +462,10 @@ class Handler(SimpleHTTPRequestHandler):
                 result = generate(data)
             elif self.path.endswith("revise"):
                 result = revise(data)
-            else:
+            elif self.path == "/api/map/day":
                 result = route_map(data)
+            else:
+                result = weather_forecast(data)
             self.json_response(200, result)
         except (ValueError, json.JSONDecodeError) as error:
             self.json_response(400, {"error": str(error)})
