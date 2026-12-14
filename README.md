@@ -1,0 +1,39 @@
+# Trip Agent · AI Travel Copilot
+
+面向课程项目的旅行规划网页。用户输入目的地、天数、预算与偏好后，DeepSeek 生成结构化行程；用户可通过自然语言提出修改，先审阅前后差异，再选择应用或放弃。网页还提供逐日时间线、费用估算、路线地图、本地保存、撤销、手动编辑和 Markdown/JSON 导出。
+
+## 项目结构
+
+课程材料按 `01-AI旅行助手/` 编号目录组织：需求调研、需求建模、分析模型、架构设计、数据设计、源码、部署说明与演示脚本。可运行程序在 `01-AI旅行助手/06.源代码/trip-agent/`。
+
+## 本地运行
+
+需要 Python 3.10+。DeepSeek 密钥保存在项目外的文件中：
+
+```bash
+cd '01-AI旅行助手/06.源代码/trip-agent'
+export TRIP_AGENT_KEY_FILE=/path/to/deepseek.key
+python3 server.py
+```
+
+打开 `http://127.0.0.1:8765/`。默认仅监听本机；远程服务器上可用 SSH 端口转发预览。无需安装 Python 第三方包。未配置密钥时可浏览界面并打开内置成都示例，真实 AI 生成功能会提示服务未就绪。
+
+## 数据与服务
+
+- `POST /api/trips/generate`：DeepSeek 生成行程；服务端检查日期、时间冲突与预算估算。
+- `POST /api/trips/revise`：根据自然语言、受保护日期和费用约束提出修改；用户确认后才在浏览器保存。
+- `POST /api/map/day`：估算地点坐标并尝试获取 OSRM 步行参考路线。底图由 OpenStreetMap 提供。
+- 行程保存在浏览器 `localStorage`，没有账号或跨设备同步。地点、开放时间、票价与路线均需在出行前核对。
+
+## 首页动画素材
+
+原参考项目的 `src/assets/ae.gif` 来自 [illumineer-frontend](https://gitee.com/yin-lijian/illumineer-frontend)。由于上游仓库未提供明确的素材授权，本公开仓库**不包含该 GIF**；缺少文件时网页会显示 CSS 动态球体。课程演示服务器可自行放入已获授权的 `web/ae.gif`。
+
+Leaflet 1.9.4 的代码与 BSD 2-Clause 许可证保存在 `web/vendor/leaflet/`。
+
+## 验证
+
+```bash
+cd '01-AI旅行助手/06.源代码/trip-agent'
+python3 -m unittest discover -s tests -v
+```
