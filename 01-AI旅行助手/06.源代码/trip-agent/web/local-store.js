@@ -27,5 +27,5 @@ function markdown(t){
   return lines.join('\n');
 }
 function download(name,content,type){let url=URL.createObjectURL(new Blob([content],{type:type+';charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-$('plan-form').onsubmit=e=>{e.preventDefault();let destination=$('destination').value.trim(),duration=Number($('days').value),budget=Number($('budget').value),preferences=$('preferences').value.trim();if(!destination)return toast('请输入目的地');if(!Number.isInteger(duration)||duration<1||duration>10)return toast('天数应为 1–10 天');if(!Number.isFinite(budget)||budget<100||budget>100000)return toast('预算应为 100–100000 元');selected=0;save(makeTrip(destination,duration,budget,preferences));$('itinerary').scrollIntoView({behavior:'smooth'});toast('演示行程已保存到当前浏览器')};
-document.querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{$('destination').value=b.dataset.preset;$('preferences').value={成都:'美食、Citywalk、慢节奏',上海:'城市建筑、艺术、Citywalk',杭州:'湖景、文化、轻松漫游'}[b.dataset.preset];$('destination').focus()});$('new-trip-btn').onclick=()=>{$('planner').scrollIntoView({behavior:'smooth'});$('destination').focus()};$('sample-trip-btn').onclick=()=>{selected=0;save(makeTrip('成都',3,1500,'美食、Citywalk、慢节奏'));toast('成都示例已加载并保存在当前浏览器')};renderList();renderTrip();
+$('new-trip-btn').onclick=()=>{$('planner').scrollIntoView({behavior:'smooth'});$('origin').focus()};
+renderList();renderTrip();

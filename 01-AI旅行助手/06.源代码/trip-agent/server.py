@@ -553,4 +553,7 @@ class Handler(SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     host = os.environ.get("TRIP_AGENT_HOST", "127.0.0.1")
     port = int(os.environ.get("TRIP_AGENT_PORT", "8765"))
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    try:
+        ThreadingHTTPServer((host, port), Handler).serve_forever()
+    except KeyboardInterrupt:
+        print("\nTrip Agent 已停止。")

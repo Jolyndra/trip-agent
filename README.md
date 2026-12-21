@@ -8,17 +8,27 @@
 
 换账号或换成员接手时，先阅读[项目交接说明](01-AI旅行助手/07.部署文件/项目交接说明.md)。
 
-## 本地运行
+## 队员快速预览：无需密钥
 
-需要 Python 3.10+。DeepSeek 密钥保存在项目外的文件中：
+准备 Python 3.10 或更新版本、Git 和浏览器。在终端执行：
 
 ```bash
-cd '01-AI旅行助手/06.源代码/trip-agent'
-export TRIP_AGENT_KEY_FILE=/path/to/deepseek.key
-python3 server.py
+git clone https://github.com/Jolyndra/trip-agent.git
+cd trip-agent
+./01-AI旅行助手/06.源代码/trip-agent/start-local.sh
 ```
 
-打开 `http://127.0.0.1:8765/`。默认仅监听本机；远程服务器上可用 SSH 端口转发预览。无需安装 Python 第三方包。未配置密钥时可浏览界面并打开内置成都示例，真实 AI 生成功能会提示服务未就绪。
+浏览器打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)，点击首页的**「无需密钥，打开完整示例行程」**。示例可查看逐日活动、餐饮、住宿、往返及市内交通、费用构成、天气和地图；无需安装 Python 第三方包。天气与地图底图需要网络，示例地点标记可在不调用 DeepSeek 的情况下显示。按 `Ctrl+C` 停止服务。
+
+## 使用 DeepSeek
+
+从项目负责人处取得有权限使用的 DeepSeek 密钥，保存在**仓库之外**的纯文本文件中，每个文件只放一行密钥。然后在仓库根目录执行：
+
+```bash
+TRIP_AGENT_KEY_FILE=/absolute/path/to/deepseek.key ./01-AI旅行助手/06.源代码/trip-agent/start-local.sh
+```
+
+检查 `http://127.0.0.1:8765/api/health` 是否返回 `"ready": true`。此时可用表单生成新行程，并通过 Copilot 对话调整。网页和密钥都由本机同一个 Python 服务提供；密钥内容不会进入浏览器。若密钥不可读取，启动脚本会报错。完整服务器部署和故障处理见[部署说明](01-AI旅行助手/07.部署文件/部署说明.md)。
 
 ## 数据与服务
 

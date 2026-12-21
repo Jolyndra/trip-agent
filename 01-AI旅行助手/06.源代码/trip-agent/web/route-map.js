@@ -14,7 +14,8 @@ renderTrip = function () {
   if (!timeline || !day) return;
   const card = document.createElement('section');
   card.className = 'route-card';
-  card.innerHTML = `<div class="route-heading"><div><span class="section-kicker">DAY ${day.day} / ROUTE MAP</span><h4>当天路线地图</h4><p>按行程时间顺序查看地点与步行参考路线。</p></div><button class="route-open" type="button">查看地图 ↗</button></div><div class="route-body" hidden><div class="route-canvas" aria-label="第 ${day.day} 天路线地图"></div><div class="route-summary" role="status"></div></div><p class="route-disclaimer">地点坐标由 AI 估算；地图和步行路线仅供规划参考，出发前请用导航核对。</p>`;
+  const locationNote = current.source === 'demo' ? '演示地点使用预设参考坐标' : '地点坐标由 AI 估算';
+  card.innerHTML = `<div class="route-heading"><div><span class="section-kicker">DAY ${day.day} / ROUTE MAP</span><h4>当天路线地图</h4><p>按行程时间顺序查看地点与步行参考路线。</p></div><button class="route-open" type="button">查看地图 ↗</button></div><div class="route-body" hidden><div class="route-canvas" aria-label="第 ${day.day} 天路线地图"></div><div class="route-summary" role="status"></div></div><p class="route-disclaimer">${locationNote}；地图和步行路线仅供规划参考，出发前请用导航核对。</p>`;
   timeline.after(card);
   card.querySelector('.route-open').onclick = () => openDayRoute(card, current, day);
 };
