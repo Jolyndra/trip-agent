@@ -21,7 +21,18 @@ except ModuleNotFoundError as exc:
         ) from None
     raise
 from trip.demo import Demo, example_request, sample
-from trip.gateway import MODEL, REPO, ROOT, Gateway, GatewayError, compact, secret, valid_amap_key
+from trip.gateway import (
+    ENDPOINT,
+    MODEL,
+    PROVIDER,
+    REPO,
+    ROOT,
+    Gateway,
+    GatewayError,
+    compact,
+    secret,
+    valid_amap_key,
+)
 from trip.memory import Conflict, MemoryManager, Unavailable
 from trip.tools import CityTools, route, weather
 from trip.weather import guidance
@@ -134,6 +145,7 @@ def run(path, data, emit=None, token=None):
         Demo() if demo else gateway(), emit, memory=memory, ticket_lookup=facts.ticket_fact
     )
     result = supervisor.run(data, revise)
+    result["source"] = "demo" if demo else PROVIDER
     if demo and not revise:
         result["trip"] = data
     return result
@@ -170,7 +182,7 @@ class Handler(SimpleHTTPRequestHandler):
                 200,
                 dict(
                     ready=bool(secret()),
-                    provider="Modelflare",
+                    provider=ENDPOINT.name,
                     model=MODEL,
                     railway=fares.configured() or ("amap" if valid_amap_key(amap) else ""),
                     flight=bool(secret("flight")),
@@ -283,7 +295,7 @@ class Handler(SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.getenv("TRIP_AGENT_PORT", "8765"))
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as app:
-        print(f"Trip Agent http://127.0.0.1:{port}/  {MODEL}", flush=True)
+        print(f"Trip Agent http://127.0.0.1:{port}/  {ENDPOINT.name} / {MODEL}", flush=True)
         try:
             app.serve_forever()
         except KeyboardInterrupt:

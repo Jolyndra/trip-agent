@@ -7,7 +7,7 @@ const BUDGET_COLORS = {activities:'#e57a5d', meals:'#e9b44c', lodging:'#31837f',
 const BUDGET_LABELS = {activities:'景点体验', meals:'餐饮', lodging:'住宿', transport:'交通'};
 const WEATHER_NAMES = code => code == null ? '天气未知' : code === 0 ? '晴' : code <= 3 ? '多云' : code <= 48 ? '雾' : code <= 67 ? '雨' : code <= 77 ? '雪' : code <= 82 ? '阵雨' : code <= 86 ? '阵雪' : code <= 99 ? '雷雨' : '天气未知';
 const WEATHER_ICONS = code => code == null ? '◌' : code === 0 ? '☀️' : code <= 3 ? '⛅' : code <= 48 ? '🌫️' : code <= 67 ? '🌧️' : code <= 77 ? '❄️' : code <= 82 ? '🌦️' : code <= 86 ? '🌨️' : '⛈️';
-const state = {health:false, model:'', parsed:null, trip:null, dayIndex:0, demo:false, demoReason:'', loading:false};
+const state = {health:false, model:'', provider:'模型服务', parsed:null, trip:null, dayIndex:0, demo:false, demoReason:'', loading:false};
 let progressTimer = null;
 let loadingStarted = 0;
 
@@ -71,11 +71,11 @@ function paintHealth() {
   pill.classList.remove('ai-checking','ai-ready','ai-offline');
   if (state.health) {
     pill.classList.add('ai-ready');
-    pill.title = '已配置 Modelflare 密钥，在线生成会产生费用';
+    pill.title = '已配置 ' + state.provider + ' 密钥，在线生成会产生费用';
     pill.innerHTML = '<i aria-hidden="true"></i><span>' + esc(state.model) + ' · 已配置</span>';
   } else {
     pill.classList.add('ai-offline');
-    pill.title = '未检测到可用密钥；将展示本地演示样例（配置 TRIP_AGENT_KEY_FILE 后可接入真实模型）';
+    pill.title = '未检测到 ' + state.provider + ' 密钥，将展示本地演示样例';
     pill.innerHTML = '<i aria-hidden="true"></i><span>演示样例模式</span>';
   }
 }
@@ -83,7 +83,7 @@ async function loadHealth() {
   try {
     const response = await fetch('/api/health', {cache:'no-store'});
     const data = await response.json();
-    state.health = !!data.ready; state.model = data.model || '';
+    state.health = !!data.ready; state.model = data.model || ''; state.provider = data.provider || '模型服务';
   } catch { state.health = false; }
   paintHealth();
 }
@@ -192,7 +192,7 @@ function renderResult(trip, parsed) {
   const prefText = trip.preferences && trip.preferences !== '随心探索' ? trip.preferences : '';
   const dayTabs = trip.days.map((d, i) => `<button type="button" class="day-tab${i === 0 ? ' active' : ''}" data-day="${i}"><small>DAY ${d.day}</small><strong>${esc(d.title || `${d.day}`)}</strong></button>`).join('');
   const notice = state.demo
-    ? `<div class="notice demo"><span>◌</span><div><strong>当前展示的是演示样例</strong> · ${esc(state.demoReason || '还未连接大模型；配置 Modelflare 密钥后，同一句话会由真实模型生成。')}</div></div>`
+    ? `<div class="notice demo"><span>◌</span><div><strong>当前展示的是演示样例</strong> · ${esc(state.demoReason || '配置 ' + state.provider + ' 密钥后可在线生成行程。')}</div></div>`
     : `<div class="notice live"><span>✓</span><div><strong>真实模型生成</strong> · ${esc(trip.model)} · ${trip.calls} 次模型调用 · ${Number(trip.elapsed_s).toFixed(1)} 秒。可进入完整工作台继续修改。</div></div>`;
   $('result').innerHTML = `<article class="trip-result">
     <header class="result-head">
@@ -352,7 +352,7 @@ async function runWish(rawText, localOnly = false) {
     const result = await TripFacts.request(apiPost, path, request, $('progress-title'), profile);
     state.demoReason = state.demo ? '使用有来源的地点和预算示例，未调用模型，不读取或保存旅行记忆。' : '';
     trip = {
-      ...request, ...runFields(result), id:crypto.randomUUID(), source:state.demo ? 'demo' : 'modelflare',
+      ...request, ...runFields(result), id:crypto.randomUUID(), source:state.demo ? 'demo' : result.source || 'online',
       days:result.days, complete_plan:true, previous:null, protected_days:[], keep_cost:false, conversation:[],
       data_note:(result.data_note || '部分景点公布票价见来源面板。食宿交通按全员合计，交通报价见明细，实际房源与余票请另行核对。')
                 + (result.memory_warning || '')

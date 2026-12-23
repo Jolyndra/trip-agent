@@ -389,25 +389,68 @@ def _fetch(q, provider, stats):
     return dict(provider=attempts[0] if attempts else "", status="unknown", rows=[], reason=status)
 
 
-def _fits(row, phase, day, flight=False):
-    if not day or not row.get("start"):
-        return True
-    buffer = 100 if flight else 45
+def _local_slots(day):
+    """Destination appointments only. A meal on the train needs no city transfer."""
     slots = [
         (domain.clock(a["time"]), a["duration_minutes"])
         for a in day["activities"]
         if not a.get("kind")
     ]
     for m in day["meals"]:
-        if not re.search(
-            "途中|出发前|车上|高铁上|机上|飞机上|返程后|到家|列车", m["place"] + m["description"]
+        if m.get("poi") or not re.search(
+            "途中|出发前|车上|高铁上|机上|飞机上|返程后|到家|列车", m["place"]
         ):
             slots.append((domain.clock(m["time"]), domain.MEAL_MINUTES))
+    return slots
+
+
+def _connection_limit(day, phase, flight):
+    slots = _local_slots(day)
+    if not slots:
+        return None
+    buffer = 100 if flight else 45
     if phase == "去程":
-        return domain.clock(row["end"]) + buffer <= min((t for t, _ in slots), default=1440)
-    return max((t + length for t, length in slots), default=0) + buffer <= domain.clock(
-        row["start"]
-    )
+        return min(t for t, _ in slots) - buffer, buffer
+    return max(t + length for t, length in slots) + buffer, buffer
+
+
+def _fits(row, phase, day, flight=False):
+    if not day or not row.get("start"):
+        return True
+    limit = _connection_limit(day, phase, flight)
+    if not limit:
+        return True
+    if phase == "去程":
+        return domain.clock(row["end"]) <= limit[0]
+    return domain.clock(row["start"]) >= limit[0]
+
+
+def connection_note(day, leg):
+    """Compute a booking constraint, never a departure from an unverified timetable."""
+    quote = leg.get("fare") or {}
+    kind = requested(leg["mode"])
+    if not kind or quote.get("start") or not leg["duration_minutes"]:
+        return ""
+    phase = leg["phase"]
+    limit = _connection_limit(day, phase, kind == "flight")
+    if not limit:
+        return ""
+    boundary, buffer = limit
+    duration = leg["duration_minutes"]
+    outbound = phase == "去程"
+    other = boundary - duration if outbound else boundary + duration
+    if not 0 <= other < 1440:
+        raise ValueError(
+            f"第{day['day']}天{phase}按车程或飞行 {duration} 分钟和接驳 {buffer} 分钟"
+            + (
+                "无法赶上首项活动或用餐，请推迟当地首项安排"
+                if outbound
+                else "无法当日返回，请提前结束当地活动"
+            )
+        )
+    at = f"{boundary // 60:02d}:{boundary % 60:02d}"
+    target = f"最晚 {at} 抵达" if outbound else f"最早 {at} 出发"
+    return f"第{day['day']}天{phase}按接驳 {buffer} 分钟预留，请选{target}的班次。此为选票条件，时刻待查。"
 
 
 def select(result, q, day=None):

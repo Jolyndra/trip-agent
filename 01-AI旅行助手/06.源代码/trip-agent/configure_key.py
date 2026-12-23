@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from trip.gateway import KEY_FILES, REPO, valid_amap_key, valid_key
+from trip.gateway import KEY_FILES, PROVIDER, REPO, valid_amap_key, valid_key
 
 
 def save_key(provider, value):
@@ -33,7 +33,7 @@ def save_key(provider, value):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="为 Trip Agent 配置本机密钥")
-    parser.add_argument("provider", nargs="?", choices=list(KEY_FILES), default="modelflare")
+    parser.add_argument("provider", nargs="?", choices=list(KEY_FILES), default=PROVIDER)
     provider = parser.parse_args().provider
     if not sys.stdin.isatty():
         sys.exit("请从本机交互式终端运行，避免在命令历史中留下密钥。")

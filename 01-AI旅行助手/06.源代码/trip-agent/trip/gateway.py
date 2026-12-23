@@ -1,4 +1,4 @@
-"""Modelflare Chat Completions transport. No credentials in the browser or messages."""
+"""Server-only DeepSeek and Modelflare Chat Completions transport."""
 
 import json
 import math
@@ -8,13 +8,46 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = next((p for p in ROOT.parents if (p / ".git").exists()), ROOT)
-MODEL = os.getenv("TRIP_AGENT_MODEL", "gpt-6.2-sol")
-BASE = os.getenv("TRIP_AGENT_BASE_URL", "https://modelflare.dev/v1").rstrip("/")
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    name: str
+    base: str
+    model: str
+    timeout: int
+    budget: int
+
+
+ENDPOINTS = {
+    "deepseek": Endpoint("DeepSeek", "https://api.deepseek.com", "deepseek-flash", 45, 90),
+    "modelflare": Endpoint("Modelflare", "https://modelflare.dev/v1", "gpt-6.2-sol", 155, 280),
+}
+
+
+def selected_provider():
+    """Read the single non-secret branch default, even from an archive without Git."""
+    value = os.getenv("TRIP_AGENT_PROVIDER", "").strip().lower()
+    if not value:
+        setting = (ROOT / "provider.env").read_text(encoding="utf-8-sig").strip()
+        name, _, value = setting.partition("=")
+        if name != "TRIP_AGENT_PROVIDER":
+            raise ValueError("provider.env 只接受 TRIP_AGENT_PROVIDER")
+    if value not in ENDPOINTS:
+        raise ValueError("TRIP_AGENT_PROVIDER 应为 deepseek 或 modelflare")
+    return value
+
+
+PROVIDER = selected_provider()
+ENDPOINT = ENDPOINTS[PROVIDER]
+MODEL = os.getenv("TRIP_AGENT_MODEL", "").strip() or ENDPOINT.model
+BASE = (os.getenv("TRIP_AGENT_BASE_URL", "").strip() or ENDPOINT.base).rstrip("/")
 
 
 class GatewayError(RuntimeError):
@@ -34,7 +67,8 @@ def valid_amap_key(value):
 
 
 KEY_FILES = {
-    "modelflare": "TRIP_AGENT_KEY_FILE",
+    "modelflare": "TRIP_AGENT_MODELFLARE_KEY_FILE",
+    "deepseek": "TRIP_AGENT_DEEPSEEK_KEY_FILE",
     "amap": "TRIP_AGENT_AMAP_KEY_FILE",
     "jisu": "TRIP_AGENT_JISU_KEY_FILE",
     "juhe": "TRIP_AGENT_JUHE_KEY_FILE",
@@ -42,14 +76,20 @@ KEY_FILES = {
 }
 
 
-def secret(kind="modelflare"):
+def secret(kind=PROVIDER):
     variable = KEY_FILES.get(kind)
     if not variable:
         return ""
     default = Path.home() / ".trip-agent" / (kind + ".key")
     try:
-        path = Path(os.environ.get(variable) or default).expanduser().resolve()
+        # Keep the original key-file contract for the active provider only.
+        legacy = os.getenv("TRIP_AGENT_KEY_FILE") if kind == PROVIDER else None
+        path = Path(os.environ.get(variable) or legacy or default).expanduser().resolve()
         if path.is_relative_to(REPO) or not path.is_file():
+            return ""
+        if kind in ENDPOINTS and any(
+            path.name.lower() == other + ".key" for other in ENDPOINTS if other != kind
+        ):
             return ""
         value = path.read_text(encoding="utf-8-sig").strip()
     except (OSError, ValueError, RuntimeError):
@@ -105,17 +145,45 @@ def time_limit(name, default, upper):
 class Gateway:
     """Per-run model budget, shared by all workers."""
 
-    def __init__(self, key, base=BASE, model=MODEL):
+    def __init__(self, key, base=None, model=None, *, provider=PROVIDER):
+        endpoint = ENDPOINTS[provider]
+        self.provider, self.name = provider, endpoint.name
+        if base is None:
+            base = BASE if provider == PROVIDER else endpoint.base
+        if model is None:
+            model = MODEL if provider == PROVIDER else endpoint.model
+        self.thinking = os.getenv("TRIP_AGENT_THINKING", "disabled").strip().lower() == "enabled"
         if not key:
-            raise GatewayError("尚未配置 Modelflare 密钥，可先打开成都示例。")
-        url = urlsplit(base)
-        if url.scheme != "https" or not url.hostname or url.username or url.query or url.fragment:
+            raise GatewayError(f"尚未配置 {self.name} 密钥，可先打开成都示例。")
+        base = base.rstrip("/")
+        try:
+            url = urlsplit(base)
+            _ = url.port
+        except ValueError:
+            raise GatewayError("请检查 TRIP_AGENT_BASE_URL 中的主机和端口") from None
+        if (
+            url.scheme != "https"
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+        ):
             raise GatewayError("请使用 HTTPS 模型接口地址")
+        if any(
+            url.hostname.rstrip(".") == urlsplit(other.base).hostname
+            for name, other in ENDPOINTS.items()
+            if name != provider
+        ):
+            raise GatewayError("模型服务与接口地址不匹配，请检查 TRIP_AGENT_BASE_URL")
+        if base.endswith("/chat/completions"):
+            raise GatewayError("TRIP_AGENT_BASE_URL 不应包含 /chat/completions")
         self.key, self.model, self.url = key, model, base + "/chat/completions"
         self.calls = 0
         self.lock = threading.Lock()
-        self.deadline = time.monotonic() + time_limit("TRIP_AGENT_MODEL_BUDGET", 280, 300)
-        self.timeout = time_limit("TRIP_AGENT_MODEL_TIMEOUT", 155, 300)
+        self.deadline = time.monotonic() + time_limit(
+            "TRIP_AGENT_MODEL_BUDGET", endpoint.budget, 300
+        )
+        self.timeout = time_limit("TRIP_AGENT_MODEL_TIMEOUT", endpoint.timeout, 300)
         self.usage = dict(
             input_tokens=0, output_tokens=0, cached_tokens=0, reported_calls=0, retries=0
         )
@@ -124,7 +192,9 @@ class Gateway:
         if not isinstance(usage, dict):
             return
         details = usage.get("prompt_tokens_details") or {}
-        cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+        cached = usage.get("prompt_cache_hit_tokens", 0)
+        if isinstance(details, dict):
+            cached = details.get("cached_tokens", cached)
         values = (usage.get("prompt_tokens"), usage.get("completion_tokens"), cached)
         if all(type(n) is int and n >= 0 for n in values):
             with self.lock:
@@ -135,6 +205,9 @@ class Gateway:
 
     def complete(self, messages, tools=None):
         body = {"model": self.model, "messages": messages, "stream": False}
+        if self.provider == "deepseek":
+            body["thinking"] = {"type": "enabled" if self.thinking else "disabled"}
+            body["max_tokens"] = 32_000
         if tools:
             body.update(tools=tools, tool_choice="auto")
         else:
@@ -172,15 +245,15 @@ class Gateway:
                     404: "请检查接口地址和模型 ID",
                     429: "请求过于频繁，请稍后再试",
                 }.get(exc.code, "请稍后重试")
-                error = f"Modelflare HTTP {exc.code}，{reason}"
+                error = f"{self.name} HTTP {exc.code}，{reason}"
                 if exc.code not in (408, 429) and not 500 <= exc.code <= 599:
                     raise GatewayError(error) from None
             except OSError:
-                error = "无法连接 Modelflare 或请求超时"
+                error = f"无法连接 {self.name} 或请求超时"
             except BadAnswer as exc:
                 error = str(exc)
             except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
-                error = "Modelflare 响应格式异常"
+                error = f"{self.name} 响应格式异常"
             if attempt or self.deadline - time.monotonic() <= 1:
                 raise GatewayError(error)
             time.sleep(0.5)
@@ -201,9 +274,15 @@ class Gateway:
             if not tools or not isinstance(calls, list) or len(calls) > 2:
                 raise BadAnswer("工具调用次数超限")
             allowed = {tool["function"]["name"] for tool in tools}
-            messages.append(
-                {"role": "assistant", "content": message.get("content"), "tool_calls": calls}
-            )
+            assistant = {
+                "role": "assistant",
+                "content": message.get("content"),
+                "tool_calls": calls,
+            }
+            if self.provider == "deepseek" and self.thinking and "reasoning_content" in message:
+                # Only the same tool exchange may need this transient API field.
+                assistant["reasoning_content"] = message["reasoning_content"]
+            messages.append(assistant)
             for call in calls:
                 if (
                     not isinstance(call, dict)

@@ -180,7 +180,12 @@ class Collaboration(unittest.TestCase):
             return message(content=json.dumps(result))
 
         read.side_effect = answer
-        model = Gateway("test-only", base="https://modelflare.dev/v1", model="gpt-6.2-sol")
+        model = Gateway(
+            "test-only",
+            base="https://modelflare.dev/v1",
+            model="gpt-6.2-sol",
+            provider="modelflare",
+        )
         result = Supervisor(model, events.append, wet).run(trip)
         self.assertEqual(result["calls"], 8)
         self.assertEqual(events, result["trace"])

@@ -18,7 +18,7 @@
 | web/api.js | 两个网页共用的请求、逐行进度、匿名限流标识与协作统计 |
 | web/wish.js | 一句话入口的本地日期、预算、人数和城市解析 |
 | web/demo.html、demo.js、demo.css | 一句话输入、本地解析、示例、预算环图、分享及保存到工作台 |
-| trip/gateway.py | 外部密钥、Modelflare 请求、JSON 解析及工具返回 |
+| trip/gateway.py | 读取 provider.env 与环境变量，隔离两家密钥，适配 DeepSeek 和 Modelflare 的模型与工具调用 |
 | trip/tools.py、trip/places.py | 高德限速、地点与营业时间解析、天气缓存、步行及 OSRM |
 | trip/itinerary.py | 按可改日期匹配餐厅、酒店，复核真实步行间隔和全程费用 |
 | trip/fares.py | 高铁与直飞查询、参考价、可用性与方向约束 |
@@ -27,11 +27,15 @@
 | trip/demo.py、trip/chengdu.json | 内置上海至成都样例，使用本地规则 |
 | web/ | 复用原来的行程工作台、地图和本地存储，展示进度及审查结论 |
 
+## 分支与模型服务
+
+两条分支使用同一套 LangGraph 和前端。`provider.env` 仅记录公开的默认服务名。主分支 `main` 为 `deepseek`，`muti-agent-version` 为 `modelflare`。可用进程环境变量 `TRIP_AGENT_PROVIDER` 切换服务，重启进程生效。密钥在仓库外，具体顺序与旧版变量见[部署说明](../../07.部署文件/部署说明.md)。合并分支时保留目标分支的 `provider.env`，检查所用模型与账户。代码不会在请求失败时切换供应商。
+
 ## 本地接口
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/health | 返回模型、架构、密钥配置状态，railway 为 jisu、juhe、amap 或空字符串，flight 为布尔值 |
+| GET /api/health | 返回 provider、模型、架构、密钥配置状态，railway 为 jisu、juhe、amap 或空字符串，flight 为布尔值 |
 | POST /api/trips/generate | 发送行程表单，生成计划 |
 | POST /api/trips/revise | 发送当前行程、修改指令、日期保护、费用限制及对话，返回提案 |
 | POST /api/trips/example | 根据提供的城市、日期、人数和预算构造有来源的示例，省略参数时使用默认值 |
@@ -85,7 +89,9 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ## 结果校验
 
-新增核对项 `budget_target` 展示分项合计和预算使用比例。低于参考区间 70% 时标为 warning，普通行程不因此重试。行程明确希望充分利用预算时建议约 85%，不虚构价格。系统在正常餐段内移动了未固定的用餐时间时，会用 `meal_repair` 列出前后时刻。
+新增核对项 `budget_target` 展示分项合计和预算使用比例。低于参考区间 70% 时标为 warning，普通行程不因此重试。行程明确希望充分利用预算时建议约 85%，不虚构价格。部署时可设置 `TRIP_AGENT_BUDGET_POLICY=target` 对新建行程自动应用此目标，明确要求省钱时不触发低消费返工。系统在正常餐段内移动了未固定的用餐时间时，会用 `meal_repair` 列出前后时刻。
+
+生成和修改的响应包含真实使用的 `source`（deepseek、modelflare 或 demo），供工作台保存与导出。
 
 生成与修改在服务端检查活动和每餐 60 分钟的占用时段、跨午夜、往返日期与方向、正数总价及预算上限。支持带城市前缀的车站或机场名。返回 `checks.items` 的每个核对项包含 id、label、status、detail。票价、房源与开放情况仍需确认。摘要金额以明细为准。
 
@@ -93,7 +99,7 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ## 工作流与天气
 
-健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、景点票价核对、城际票价、天气与专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。草案生成后再处理商户与交通。规则、天气、场馆及模型审查通常共用一次返工机会。新建时明确写「用足预算」可扩展到最多三份草案，仍受整轮请求上限约束。图不持久化原始对话。
+健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、景点票价核对、城际票价、天气与专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。草案生成后再处理商户与交通。规则、天气、场馆及模型审查通常共用一次返工机会。新建时启用消费目标或明确写「用足预算」可扩展到最多三份草案，仍受整轮请求上限约束。图不持久化原始对话。
 
 请求成功时会返回 `elapsed_s`、`calls`、`usage`、`amap_usage` 和 `fare_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行、地理编码、跨城和缓存命中次数。`fare_usage.requests` 记录额外供应商请求次数。服务端不根据 token 猜测账单。
 

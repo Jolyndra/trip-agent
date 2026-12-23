@@ -84,9 +84,13 @@ def read_trip(data, *, existing=False):
     end = start + timedelta(days=duration - 1)
     if (not existing or "end_date" in data) and parse_date(data.get("end_date")) != end:
         raise ValueError("日期范围与旅行天数不一致")
+    origin = text(data.get("origin"), 40, "出发地")
+    destination = text(data.get("destination"), 40, "目的地")
+    if origin.removesuffix("市") == destination.removesuffix("市"):
+        origin = destination
     return dict(
-        origin=text(data.get("origin"), 40, "出发地"),
-        destination=text(data.get("destination"), 40, "目的地"),
+        origin=origin,
+        destination=destination,
         start_date=start.isoformat(),
         end_date=end.isoformat(),
         duration=duration,
@@ -112,25 +116,34 @@ def scope(data, trip):
     locked = {number(n, 1, count, "保护日期") for n in locks}
     targets = set()
     lock_others = False
-    for part in re.split(r"[，,。；;！\n]|但是|然后", instruction):
+    for part in re.split(r"[，,。；;！\n]|但是|然后", normalize_unicode("NFKC", instruction)):
         # A lock on a price, hotel or attraction need not lock the whole day.
         part = STAY_LOCK.sub("", COST_LOCK.sub("", part))
         found = set()
-        for raw in re.findall(r"第\s*(\d+|[一二三四五六七八九十])\s*天", part):
-            n = int(raw) if raw.isdigit() else "零一二三四五六七八九十".index(raw)
+        for raw in re.findall(r"第\s*(\d+|[零〇一二两三四五六七八九十百]+)\s*天", part):
+            if not raw.isdigit() and len(raw) != 1:
+                raise ValueError(f"指定日期应为 1–{count} 的整数")
+            n = (
+                int(raw)
+                if raw.isdigit()
+                else "零一二三四五六七八九十".index(raw.replace("两", "二").replace("〇", "零"))
+            )
             found.add(number(n, 1, count, "指定日期"))
-        for token in re.findall(r"\d{4}-\d{2}-\d{2}|(?<!\d)\d{1,2}月\d{1,2}日", part):
+        date_text = re.sub(r"\s+", "", part)
+        for token in re.findall(
+            r"\d{4}-\d{2}-\d{2}|(?<!\d)(?:\d{4}年)?\d{1,2}月\d{1,2}日", date_text
+        ):
             for i in range(count):
                 day = start + timedelta(days=i)
                 if token == day.isoformat() or re.fullmatch(
-                    rf"0?{day.month}月0?{day.day}日", token
+                    rf"(?:{day.year}年)?0?{day.month}月0?{day.day}日", token
                 ):
                     found.add(i + 1)
                     break
             else:
                 raise ValueError("指定日期不在行程中")
         protect = re.search(
-            r"保留(?:原有|原来)?(?:的)?(?:第|\d)|不变|不要改|不要动|别改|别动|不修改|不动|锁定|原样",
+            r"保留(?:原有|原来)?(?:的)?(?:第|\d)|不变|不要改|不要动|别改|别动|不修改|不动|锁定|锁住|原样",
             re.sub(r"\s+", "", part),
         )
         if protect and re.search(r"其他|其余|别的|剩余", part):
@@ -230,7 +243,7 @@ def repair_meal_conflicts(day, activities, meals, adjustments, wishes=""):
         occupied.append((start, start + MEAL_MINUTES))
 
 
-def clean_day(raw, n, count, *, adjustments=None, wishes=""):
+def clean_day(raw, n, count, *, adjustments=None, wishes="", existing=False):
     if not isinstance(raw, dict):
         raise ValueError("每日行程格式错误")
     number(raw.get("day"), n, n, "日期编号")
@@ -318,7 +331,10 @@ def clean_day(raw, n, count, *, adjustments=None, wishes=""):
             dict(
                 **fields(item, "phase", "mode", "from", "to", "description"),
                 cost=cost(item),
-                duration_minutes=number(item.get("duration_minutes"), 1, 3000, label + "交通时长"),
+                # Older main itineraries used zero for an unknown travel duration.
+                duration_minutes=number(
+                    item.get("duration_minutes"), 0 if existing else 1, 3000, label + "交通时长"
+                ),
             )
         )
     day = dict(
@@ -405,7 +421,7 @@ def normalize(days, count):
         "reason",
     }
     for i, item in enumerate(rows(days, count, count, "行程天数"), 1):
-        day = clean_day(item, i, count)
+        day = clean_day(item, i, count, existing=True)
         for raw, meal in zip(item["meals"], day["meals"]):
             _snapshot(raw, meal, "poi", merchant)
         if day["lodging"]:

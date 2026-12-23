@@ -9,7 +9,7 @@ from typing_extensions import TypedDict
 
 import facts
 
-from . import constraints, domain, itinerary, venues, weather
+from . import constraints, domain, fares, itinerary, venues, weather
 from .gateway import GatewayError
 
 
@@ -82,7 +82,10 @@ def scoped(state, role):
     if role == "reviewer":
         proposal = state["proposal"]
         days = [
-            dict(domain.clean_day(d, d["day"], state["trip"]["duration"]), **select(d, "transfers"))
+            dict(
+                domain.clean_day(d, d["day"], state["trip"]["duration"], existing=True),
+                **select(d, "transfers"),
+            )
             for d in proposal["days"]
             if d["day"] in proposal["changed_days"]
         ]
@@ -96,6 +99,11 @@ def scoped(state, role):
                     if row["day"] in proposal["changed_days"]
                 ],
                 "transfer_intervals": constraints.transfer_intervals(days),
+                "booking_constraints": [
+                    item["detail"]
+                    for item in proposal["checks"]["items"]
+                    if item["id"].startswith("connection_")
+                ],
                 "gaps": {d["day"]: constraints.agenda_gaps(d) for d in days},
             },
         }
@@ -113,7 +121,7 @@ def scoped(state, role):
     visible = [d for d in request["current_days"] if d["day"] in allowed]
     # Keep supplier snapshots out of the model context. A locked day stays byte-for-byte local.
     request["current_days"] = [
-        domain.clean_day(d, d["day"], state["trip"]["duration"]) for d in visible
+        domain.clean_day(d, d["day"], state["trip"]["duration"], existing=True) for d in visible
     ]
     request["unchanged_cost"] = state["previous_total"] - domain.total(visible)
     ceiling = request["trip"]["budget"]
@@ -282,6 +290,17 @@ def rules(state: PlanningState, runtime: Runtime):
             )
         for d in proposal["days"]:
             for leg in d["travel_legs"]:
+                if d["day"] in proposal["changed_days"] and team.model.model != "demo":
+                    note = fares.connection_note(d, leg)
+                    if note:
+                        proposal["checks"]["items"].append(
+                            dict(
+                                id="connection_" + leg["phase"],
+                                label=leg["phase"] + "接驳要求",
+                                status="unverified",
+                                detail=note,
+                            )
+                        )
                 if (q := leg.get("fare")) and q.get("status") == "unknown":
                     proposal["checks"]["items"].append(
                         dict(
@@ -311,12 +330,11 @@ def rules(state: PlanningState, runtime: Runtime):
         proposal["checks"]["items"].append(target)
         if (
             target["status"] == "warning"
-            and constraints.spend_target_requested(state)
+            and constraints.spend_target_requested(state, online=team.model.model != "demo")
             and state["attempt"] < 3
         ):
             return {
-                "issue": target["detail"]
-                + "用户希望用足预算，优先改善体验或房型，避免虚构报价及无关消费。"
+                "issue": target["detail"] + "按消费目标优先改善体验或房型，避免虚构报价及无关消费。"
             }
         if team.recall:
             constraints.diet_reminder(proposal, team.recall.hints)
@@ -408,7 +426,8 @@ def audit(state: PlanningState, runtime: Runtime):
 def repair(state: PlanningState, runtime: Runtime):
     issue = constraints.feedback(state["draft"], state, state["issue"])
     runtime.context.report("supervisor", "warning", "需要修正 · " + issue)
-    maximum = 3 if constraints.spend_target_requested(state) else 2
+    target = constraints.spend_target_requested(state, online=runtime.context.model.model != "demo")
+    maximum = 3 if target else 2
     if state["attempt"] >= maximum:
         raise GatewayError(("三次" if maximum == 3 else "两次") + "规划均未通过审查：" + issue)
     return {"feedback": {"issue": issue, "previous_draft": state["draft"]}}

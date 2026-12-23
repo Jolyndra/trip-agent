@@ -368,7 +368,7 @@ async function createTrip(demo, input = {}) {
     if (!demo) tripMemory.refresh();
     const trip = total({
       id:crypto.randomUUID(), ...(demo ? result.trip : input), ...runFields(result),
-      source: demo ? 'demo' : 'modelflare', previous:null, days:result.days,
+      source: demo ? 'demo' : result.source || 'online', previous:null, days:result.days,
       complete_plan:true, protected_days:[], keep_cost:false, conversation:[],
       data_note: cleanSummary(result.summary) + '。公布票价见来源面板，食宿和交通按全员估算。余票、房源和开放情况需出行前核实。'
     });
@@ -467,7 +467,7 @@ function showRevisionPreview(before, result, instruction, submitButton, profile)
     current.days = result.days;
     current.route_cache = {};
     selected = result.changed_days[0] - 1;
-    if (current.source !== 'demo') current.source = 'modelflare';
+    if (current.source !== 'demo') current.source = result.source || 'online';
     current.previous = old;
     current.data_note = `行程调整：${cleanSummary(result.summary)}。公布票价见来源面板，其余按 ${current.party_size || 1} 人合计估算。房源、余票、班次及开放时间待核实。`;
     current.conversation = [...(current.conversation || []), {role:'user', text:instruction}, {role:'agent', text:result.summary}].slice(-12);
@@ -489,8 +489,8 @@ async function checkProvider() {
     dot.className = 'status-dot' + (state.ready ? '' : ' status-off');
     tag.replaceChildren(dot, state.ready ? state.model + ' · 已配置' : '本地示例可用');
     document.querySelector('.form-footnote').textContent = state.ready
-      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : state.amap_status === 'invalid_format' ? '高德密钥格式需检查' : '地点待核实') + (state.railway === 'amap' ? ' · 高德铁路参考价' : state.railway ? ' · 火车票查询已配置' : ' · 铁路票价待查') + (state.flight ? ' · 机票查询已配置' : '')
-      : '生成新行程需配置 Modelflare 密钥，可先尝试完整示例。';
+      ? (state.provider || '在线服务') + ' · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : state.amap_status === 'invalid_format' ? '高德密钥格式需检查' : '地点待核实') + (state.railway === 'amap' ? ' · 高德铁路参考价' : state.railway ? ' · 火车票查询已配置' : ' · 铁路票价待查') + (state.flight ? ' · 机票查询已配置' : '')
+      : '生成新行程需配置 ' + (state.provider || '在线服务') + ' 密钥，可先尝试完整示例。';
   } catch { tag.textContent = '请检查本地服务'; }
 }
 checkProvider();

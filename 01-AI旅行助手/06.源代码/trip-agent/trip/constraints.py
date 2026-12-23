@@ -1,5 +1,6 @@
 """Explicit local constraints that can be checked without another language-model call."""
 
+import os
 import re
 from itertools import pairwise
 from unicodedata import normalize
@@ -178,14 +179,21 @@ def full_board(trip, revision):
     return False
 
 
-def spend_target_requested(state):
-    """Only a stated goal to use the budget can trigger retries for underspending."""
+def spend_target_requested(state, *, online=True):
+    """Support main's automatic target mode while respecting an explicit savings request."""
     if "revision" in state:
         return False
     request = state["trip"].get("custom_requirements", "")
-    return bool(
-        re.search(r"用足预算|用满预算|充分利用预算|花满预算|按消费目标|预算尽量用完", request)
-    ) and not re.search(r"不必|不要|不用|无需|尽量省|节省|省钱", request)
+    default_target = online and os.getenv("TRIP_AGENT_BUDGET_POLICY", "").strip().lower() == "target"
+    return (
+        default_target
+        or bool(
+            re.search(r"用足预算|用满预算|充分利用预算|花满预算|按消费目标|预算尽量用完", request)
+        )
+    ) and not re.search(
+        r"(?:不必|不要|不用|无需)(?:刻意|特意|强行|一定要|再)?(?:用足|花满|用完|用满|充分利用|消费目标)|尽量省|节省|省钱|能省则省",
+        request,
+    )
 
 
 def budget_check(trip, days, total):

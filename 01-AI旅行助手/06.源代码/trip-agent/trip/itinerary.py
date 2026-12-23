@@ -22,6 +22,7 @@ DIET = re.compile("纯素|素食|吃素|素斋|全素")
 SPICY = re.compile(r"不吃辣|不能吃辣|不要辣|不辣|忌辣|免辣|清淡")
 SEAFOOD = re.compile(r"不吃海鲜|海鲜过敏|忌海鲜")
 BREAKFAST = re.compile("早餐|早饭|早茶")
+REGIONAL = re.compile("本地美食|当地美食|本地菜|当地菜|地方特色|当地特色|本地特色")
 CUISINES = (
     "杭帮菜",
     "江浙菜",
@@ -29,6 +30,7 @@ CUISINES = (
     "粤菜",
     "湘菜",
     "本帮菜",
+    "鲁菜",
     "东北菜",
     "清真",
     "素食",
@@ -85,6 +87,8 @@ def _food_query(meal, wishes, city=""):
         return "早餐"
     intent = meal["place"] + meal["description"]
     preferred = next((s for s in CUISINES if s in intent and ("不吃" + s) not in wishes), None)
+    if SPICY.search(wishes) and preferred in ("川菜", "湘菜"):
+        return "小吃" if "小吃" in intent or REGIONAL.search(wishes) else "中餐厅"
     if preferred:
         return preferred
     local = LOCAL_FOOD.get(city.removesuffix("市"))
@@ -123,7 +127,13 @@ def transport_note(value):
 
 
 def food_score(p, *, anchor, onward, keyword, wishes, cost, budget, start, date, cautious):
-    text = p["name"] + p.get("tag", "")
+    text = p["name"] + p.get("tag", "") + p.get("cuisine", "")
+    if (
+        REGIONAL.search(wishes)
+        and keyword not in ("日料", "西餐")
+        and re.search("西式快餐|汉堡|披萨|西餐|日料|日式|泰式|韩式", text)
+    ):
+        return None
     if DIET.search(wishes) and not re.search("素食|素斋|蔬食|素餐|斋饭|素面|全素|纯素", text):
         return None
     if "清真" in wishes and not re.search("清真|HALAL", text, re.I):
@@ -151,6 +161,25 @@ def food_score(p, *, anchor, onward, keyword, wishes, cost, budget, start, date,
     if cautious and "露天" in text:
         return None
     return 30 * near + 25 * preference + 20 * rating + 15 * price + (10 if hours else 0)
+
+
+def matched_description(meal, poi, wishes):
+    """Do not advertise an uncorroborated draft cuisine at a newly chosen shop."""
+    description = meal["description"]
+    tags = poi["name"] + poi.get("tag", "") + poi.get("cuisine", "")
+    if not any(kind in description and kind not in tags for kind in CUISINES):
+        return description
+    checks = []
+    if SPICY.search(wishes):
+        checks.append("不放辣")
+    if SEAFOOD.search(wishes):
+        checks.append("不含海鲜")
+    if DIET.search(wishes):
+        checks.append("纯素" if re.search("纯素|全素", wishes) else "素食")
+    if "清真" in wishes:
+        checks.append("清真")
+    note = "、".join(checks) + "等要求及" if checks else ""
+    return f"就近安排{meal['meal_type']}，请向门店确认{note}当天菜单。"
 
 
 class Itinerary:
@@ -435,7 +464,12 @@ class Itinerary:
                     if places.hours_at(p.get("hours"), date, domain.clock(meal["time"]))
                     else "unknown"
                 )
-                meal.update(place=p["name"], poi=info, cost=price)
+                meal.update(
+                    place=p["name"],
+                    poi=info,
+                    cost=price,
+                    description=matched_description(meal, p, self.wishes),
+                )
             elif center:
                 preference = keyword or "餐厅"
                 meal["place"] = center["name"][:55] + "附近 · " + preference + "待核实"
