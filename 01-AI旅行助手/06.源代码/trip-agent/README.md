@@ -1,15 +1,63 @@
 # Trip Agent 源码
 
-本目录的 `web/` 是浏览器界面，`server.py` 同源提供页面和 DeepSeek 接口。旅行数据仍由浏览器 localStorage 保存；API 密钥仅从服务器外部的文件读取，不发送给浏览器。
+本目录为运行入口，要求 Python 3.10+。先按[部署说明](../../07.部署文件/部署说明.md)在仓库外的虚拟环境中安装 requirements.txt。Windows 执行 `.\start-local.ps1`，macOS / Linux 执行 `sh start-local.sh`。打开 [首页](http://127.0.0.1:8765/)。
 
-功能：出发城市、日期范围与人数输入、偏好多选标签、自定义要求、DeepSeek 生成景点/餐饮/住宿/交通完整行程、全程预算校验、按指定日期对话调整、Open-Meteo 每日天气、本地保存、每日路线地图、手动编辑、撤销、导出 Markdown/JSON。成都示例无需密钥即可打开，使用本地规则做简单调整；旧行程可继续查看，但不会自动补出食宿交通建议。
+| 文件 | 职责 |
+| --- | --- |
+| server.py | 本机 HTTP、静态网页、同源检查、限流、JSON 和逐行进度 |
+| trip/workflow.py | LangGraph 状态、并行分工和汇总、条件路由、天气复核与有界返工 |
+| trip/agents.py | 每次请求的 Supervisor、模型提示、工具调用、记忆读取和提交 |
+| trip/weather.py | 天气字段解析、逐日影响分析、露天活动识别和备选方案检查 |
+| trip/memory/ | MemoryManager 组织读取与提交，profile.py 提取和筛选偏好，store.py 管理 SQLite 事务 |
+| web/memory.js | 匿名画像、记忆开关、查看与编辑、修改确认与撤销 |
+| trip/gateway.py | 外部密钥、Modelflare 请求、JSON 解析及工具返回 |
+| trip/tools.py | 天气缓存、高德地点与步行查询、地图定位及 OSRM |
+| trip/domain.py | 参数、时间、旅行费用、保护日期和局部合并 |
+| trip/demo.py、trip/chengdu.json | 内置上海至成都样例，使用本地规则 |
+| web/ | 复用原来的行程工作台、地图和本地存储，展示进度及审查结论 |
 
-从仓库根目录启动无需密钥的完整示例：
+## 本地接口
 
-```bash
-./01-AI旅行助手/06.源代码/trip-agent/start-local.sh
+| 方法与路径 | 行为 |
+| --- | --- |
+| GET /api/health | 查看模型名、密钥文件是否已配置、高德开关和架构 |
+| POST /api/trips/generate | 发送行程表单，生成计划 |
+| POST /api/trips/revise | 发送当前行程、修改指令、日期保护、费用限制及对话，返回提案 |
+| POST /api/demo/generate | 发送空对象获取固定示例和流程记录 |
+| POST /api/demo/revise | 以本地规则调整示例行程 |
+| POST /api/weather/forecast | 提交 destination、start_date、end_date，返回 status、days 与 guidance，供工作台刷新 |
+| POST /api/map/day | 按活动顺序展示地点和步行路线 |
+| POST /api/memory/profile | 用空对象读取 version、items 和可选字段 fields |
+| POST /api/memory/learn | 提交 version 和 text，在本机提取用户主动要求保存的偏好 |
+| POST /api/memory/update | 提交 version、key 和 value，value 为 null 时删除该偏好 |
+| POST /api/memory/clear | 提交 version，清空本画像及记忆撤销记录 |
+| POST /api/memory/confirm | 应用行程修改时提交预览 version 和本轮原始指令 text，重新提取后保存 |
+| POST /api/memory/undo | 提交确认返回的 version，撤销最近一次仍有效的偏好修改 |
+
+POST 使用 application/json。规划接口默认一次返回 JSON。请求头 Accept 设为 application/x-ndjson 可接收进度，每行一个含 type 和 data 的对象。progress 表示阶段变化，result 表示最终方案，error 表示失败。流建立后即使 HTTP 状态为 200 也须检查终止事件。
+
+生成请求包含 origin、destination、start_date、end_date、duration、party_size、budget，可选 preferences 和 custom_requirements。日期格式 YYYY-MM-DD，含起止日。修改请求包含 trip 和 instruction，可选 protected_days、keep_cost 和 conversation。trip 需带上完整 days。返回 days、summary、checks、changed_days、weather、trace、model 和 calls。示例生成还返回输入 trip。
+
+## 工作流与天气
+
+健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用一个编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。专业角色用不同的键并行写入 advice，统一合并后才开始规划。规则校验、天气复核、模型审查共用一次返工机会。修改预览与用户确认沿用前端交互，图不持久化原始对话。
+
+返回 weather 为原始逐日预报，weather_guide 为日期到建议的映射，outdoor_places 为按天编号的露天地点索引。日期状态 level 可取 unknown、normal、caution 或 alert。checks.weather_exposure 列出本次规划受天气影响的地点。每日可选 weather_backup 字符串在修改预览、每日卡片和导出中展示。规则阈值及限制见[系统架构](../../04.架构设计/系统架构.md)。
+
+## 记忆接口约定
+
+浏览器按站点生成随机标识。记忆接口需要请求头 `X-Trip-Profile`，值为去连字符的随机 UUID，32 位小写十六进制。它仅用于本机原型的画像隔离，持有标识即可管理对应画像。请勿记录或分享。在线规划接口在用户开启时带此头，省略时沿用无长期记忆流程。示例、天气和地图忽略该头。
+
+首次读取返回 `{"version":"0","items":{},"fields":{...}}`。写入时必须带最近读到的 version，例如 `{"version":"0","text":"我不吃辣，喜欢博物馆"}`。每次有效写入都会返回新版本和完整画像。管理接口在版本过期时返回 HTTP 409，应重新读取并让用户核对。数据库不可用时返回 503。已通过审查的新行程如遇写入冲突，仍返回行程并附带 memory_warning。
+
+在线修改命中候选偏好时，响应包含 `memory_preview`，其中 version 用于确认，items 是展示给用户的偏好。预览本身不写库。确认时只发送原始修改指令，服务端按同一规则重新提取。未勾选「同时记住」或放弃时无需发确认请求。撤销仅在记忆启用且版本仍匹配时回退该次记忆。关闭记忆对后续请求生效。
+
+识别范围及角色分发见[系统架构](../../04.架构设计/系统架构.md)。接口不提供账号验证，请仅在受信任的本机环境使用。
+
+## 检查
+
+```powershell
+& "$HOME\.trip-agent\venv\Scripts\python.exe" -B -X utf8 -m unittest discover -s tests -v
 ```
 
-点击页面上的「无需密钥，打开完整示例行程」即可查看完整食宿交通和预算。若需调用 DeepSeek，先在仓库外保存密钥文件，然后使用 `TRIP_AGENT_KEY_FILE=/absolute/path/to/deepseek.key` 前缀启动同一脚本。`GET /api/health` 的 `ready` 字段用于确认密钥文件已配置。
-
-默认只监听 `127.0.0.1:8765`，通过 SSH 转发访问。地图在访客点击后使用 DeepSeek 估算地点坐标、OSRM 查步行道路并显示 OpenStreetMap 底图；具体路线和地点位置必须在出行前核对。天气由 Open-Meteo 提供，未来最多 16 天。未接入高德导航、实时开放时间、景点票价、酒店房源或车票价格 API；食宿交通金额均为全员规划估算。
+测试使用本地 HTTP 端口与模拟上游，不消耗模型额度。需要在线验证时先配置密钥，再新建一个短途行程并查看「协作记录」的模型名称和调用次数。详情见[部署说明](../../07.部署文件/部署说明.md)。

@@ -1,9 +1,7 @@
-/* Live DeepSeek planning, layered over the local demonstration features. */
-const demoRevise = revise;
+/* Shared UI for supervised plans and the deterministic sample. */
 const baseRenderTrip = renderTrip;
 const cleanSummary = value => String(value || '').replace(/[。！？!?.]+$/u, '');
 const weatherPending = new Set();
-const weatherNames = code => code == null ? '天气未知' : code === 0 ? '晴' : code <= 3 ? '多云' : code <= 48 ? '雾' : code <= 67 ? '雨' : code <= 77 ? '雪' : code <= 82 ? '阵雨' : code <= 86 ? '阵雪' : code <= 99 ? '雷雨' : '天气未知';
 const addDays = (iso, days) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 const dayDate = (trip, day) => trip.start_date ? addDays(trip.start_date, day - 1) : '';
 const dateLabel = iso => iso ? `${Number(iso.slice(5, 7))}月${Number(iso.slice(8, 10))}日` : '';
@@ -11,51 +9,137 @@ const dateLabel = iso => iso ? `${Number(iso.slice(5, 7))}月${Number(iso.slice(
 function updateWeatherCard(trip) {
   const card = document.querySelector('.weather-card');
   if (!card || !trip.start_date) return;
-  const date = dayDate(trip, (trip.days[selected] || trip.days[0]).day);
+  const day = trip.days[selected] || trip.days[0];
+  const date = dayDate(trip, day.day);
   const value = trip.weather?.days?.[date];
-  if (value) {
-    card.dataset.kind = 'forecast';
-    const icon = value.code >= 71 && value.code <= 86 ? '❄' : value.code >= 51 ? '☂' : value.code >= 45 ? '◌' : '☀';
-    card.innerHTML = `<strong>${icon} ${esc(dateLabel(date))} · ${esc(weatherNames(value.code))}</strong><span>${esc(value.low)}–${esc(value.high)}°C</span><span>降水概率 ${esc(value.rain ?? '—')}%</span><small>Open-Meteo 预报，出行前请复查</small>`;
-  } else {
+  const guide = trip.weather_guide?.[date];
+  const add = (tag, text, className = '') => {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    card.append(node);
+    return node;
+  };
+  card.replaceChildren();
+  if (!value || !guide || guide.level === 'unknown') {
     card.dataset.kind = 'unavailable';
-    card.textContent = trip.weather?.status === 'location_not_found' ? '未找到目的地天气位置，请核对城市名称。' : trip.weather_error || (!trip.weather_checked_at ? '正在查看天气预报…' : '该日期暂无天气预报；Open-Meteo 最多提供未来 16 天。');
+    const reason = {unavailable:'天气服务暂时不可用', location_not_found:'未找到目的地天气位置', out_of_range:'该日超出预报范围'};
+    add('strong', dateLabel(date) + ' · ' + (reason[trip.weather?.status] || '暂无逐日预报'));
+    add('span', trip.weather_error || (!trip.weather_checked_at ? '正在查询天气…' : '请在出发前复查预报。'));
+  } else {
+    card.dataset.kind = guide.level;
+    add('strong', dateLabel(date) + ' · ' + guide.label);
+    if (value.low != null || value.high != null) add('span', (value.low ?? '—') + ' 至 ' + (value.high ?? '—') + ' °C');
+    if (value.rain != null) add('span', '降水概率 ' + value.rain + '%');
+    if (value.wind != null) add('span', '最大风速 ' + value.wind + ' km/h');
+    add('small', 'Open-Meteo · 出发前请复查');
+    const impacts = trip.outdoor_places?.[day.day];
+    const extra = guide.factors.filter(f => f !== guide.label);
+    add('p', (extra.length ? extra.join('、') + '。' : '') + guide.advice, 'weather-advice');
+    if (guide.factors.length && impacts?.length) add('p', '易受影响的活动 · ' + impacts.join('、'));
+    if (trip.weather_error) add('p', '刷新失败，以上为上次预报。');
+    if (guide.factors.length && trip.complete_plan && trip.source !== 'demo' && !trip.weather_error) {
+      const locked = trip.protected_days?.includes(day.day);
+      const button = add('button', locked ? '当天已保护' : '填入当天的天气调整要求', 'weather-adjust');
+      button.type = 'button';
+      button.disabled = !!locked;
+      button.onclick = () => {
+        const input = $('instruction');
+        if (input.value.trim()) return toast('输入框已有调整要求，请先提交或清空');
+        input.value = '第' + day.day + '天请根据最新天气调整受影响的活动和交通，给出就近的室内备选，保留其他安排。';
+        input.focus();
+        input.scrollIntoView({behavior:'smooth', block:'center'});
+      };
+    }
   }
+  if (day.weather_backup) add('p', '规划时的备选 · ' + day.weather_backup, 'weather-backup');
 }
 
 async function ensureWeather(trip) {
-  if (!trip.start_date || weatherPending.has(trip.id) || (trip.weather_checked_at && Date.now() - trip.weather_checked_at < 1800000)) return;
+  if (!trip.start_date || weatherPending.has(trip.id) || (trip.weather_guide && trip.weather_checked_at && Date.now() - trip.weather_checked_at < 1800000)) return;
   if (trip.end_date < new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'})) return;
+  const previous = trip.weather;
   weatherPending.add(trip.id);
   try {
-    trip.weather = await apiPost('/api/weather/forecast', {destination:trip.destination, start_date:trip.start_date, end_date:trip.end_date});
+    const {guidance, ...forecast} = await apiPost('/api/weather/forecast', {destination:trip.destination, start_date:trip.start_date, end_date:trip.end_date});
+    if (previous !== trip.weather) return;
+    trip.weather = forecast;
+    trip.weather_guide = guidance;
     trip.weather_error = '';
   } catch (error) {
+    if (previous !== trip.weather) return;
     trip.weather_error = `天气暂时无法读取：${error.message}`;
   } finally {
     trip.weather_checked_at = Date.now();
     weatherPending.delete(trip.id);
     persistTripState();
-    if (current?.id === trip.id) updateWeatherCard(trip);
+    if (current === trip) updateWeatherCard(trip);
   }
 }
 
-async function apiPost(path, body) {
+async function apiPost(path, body, progress, profile = null) {
   let response;
   try {
+    const headers = {'Content-Type': 'application/json', 'Accept': progress ? 'application/x-ndjson' : 'application/json'};
+    if (profile && (path.startsWith('/api/memory/') || path.startsWith('/api/trips/'))) {
+      headers['X-Trip-Profile'] = profile;
+    }
     response = await fetch(path, {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(100000)
+      signal: AbortSignal.timeout(progress ? 320000 : 125000)
     });
   } catch {
-    throw new Error('连接行程服务失败，请检查网络后重试');
+    throw new Error('暂时无法连接行程服务，请检查本地服务或网络。');
   }
-  let result;
-  try { result = await response.json(); } catch { throw new Error('服务返回的数据无法读取'); }
-  if (!response.ok) throw new Error(result.error || '请求失败，请稍后重试');
-  return result;
+  if (!response.headers.get('Content-Type')?.includes('ndjson')) {
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '请求失败，请重试');
+    return result;
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) throw new Error('响应中断，行程未保存，请重试。');
+    buffer += value;
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      const {type, data} = JSON.parse(line);
+      if (type === 'error') throw new Error(data);
+      if (type === 'result') return data;
+      progress.hidden = false;
+      progress.textContent = data.name + ' · ' + data.message;
+    }
+  }
+}
+
+function describeRun(result) {
+  const details = document.createElement('details');
+  details.className = 'team-report';
+  const title = document.createElement('summary');
+  title.textContent = result.model === 'demo' ? '查看示例流程 · 本地规则，未调用模型' :
+    '查看协作记录 · ' + result.model + ' · ' + result.calls + ' 次模型请求';
+  details.append(title);
+  for (const item of result.trace.filter(step => step.status !== 'active')) {
+    const row = document.createElement('div');
+    row.className = 'agent-' + item.status;
+    const name = document.createElement('strong');
+    name.textContent = item.name;
+    const content = document.createElement('span');
+    content.textContent = item.message;
+    row.append(name, content);
+    details.append(row);
+  }
+  return details;
+}
+
+function runFields(result) {
+  return {trace:result.trace, model:result.model, calls:result.calls, weather:result.weather,
+          weather_guide:result.weather_guide, outdoor_places:result.outdoor_places,
+          weather_checked_at:Date.now(), weather_error:''};
 }
 
 renderTrip = function () {
@@ -63,7 +147,14 @@ renderTrip = function () {
   baseRenderTrip();
   if (!current) return;
   const label = document.querySelector('.trip-head p');
-  if (label) label.textContent = `偏好：${current.preferences || '随心探索'} · ${current.source === 'deepseek' ? 'DeepSeek AI 规划' : '本地规则示例'}`;
+  if (!current.complete_plan) {
+    const form = $('revise-form');
+    form.hidden = true;
+    form.style.display = 'none';
+    document.querySelector('.prompt-chips').style.display = 'none';
+    document.querySelector('.assistant-box p').textContent = '早期行程缺少食宿与往返数据，请手动编辑活动或新建完整行程。';
+  }
+  if (label) label.textContent = `偏好：${current.preferences || '随心探索'} · ${current.source === 'demo' ? '本地规则示例' : current.model || '历史行程'}`;
   if (current.start_date) {
     label?.insertAdjacentHTML('afterend', `<p class="trip-meta">${current.origin ? `${esc(current.origin)} → ${esc(current.destination)} · ` : ''}${esc(current.start_date)} 至 ${esc(current.end_date)} · ${esc(current.party_size || 1)} 人</p>`);
     document.querySelectorAll('.day-tab').forEach((button, i) => button.insertAdjacentHTML('beforeend', `<small>${esc(dateLabel(dayDate(current, i + 1)))}</small>`));
@@ -78,8 +169,9 @@ renderTrip = function () {
   }
   renderCostsAndEssentials(current);
   const help = document.querySelector('.assistant-box p');
-  if (help && current.source === 'deepseek') help.textContent = '告诉助手想调整哪一天、希望保留什么，以及预算或节奏要求。仅更新相关日期，可撤销上次修改。';
-  if (current.source === 'deepseek') renderCopilotControls(current);
+  if (help && current.complete_plan && current.source !== 'demo') help.textContent = '告诉助手想调整哪一天、希望保留什么，以及预算或节奏要求。仅更新相关日期，可撤销上次修改。';
+  if (current.trace?.length) document.querySelector('.note').after(describeRun(current));
+  if (current.complete_plan) renderCopilotControls(current);
 };
 
 function persistTripState() {
@@ -113,15 +205,16 @@ function renderCopilotControls(trip) {
   const chips = box.querySelector('.prompt-chips');
   const guards = document.createElement('div');
   guards.className = 'copilot-guards';
-  guards.innerHTML = `<div class="guard-heading"><strong>规划约束</strong><span>AI 会检查受保护日期、预算和时间冲突</span></div><div class="guard-days"><span>保护日期</span>${trip.days.map(day => `<button type="button" class="guard-day ${trip.protected_days?.includes(day.day) ? 'active' : ''}" data-lock-day="${day.day}" aria-pressed="${trip.protected_days?.includes(day.day) ? 'true' : 'false'}">第 ${day.day} 天</button>`).join('')}</div><label class="guard-cost"><input type="checkbox" id="keep-cost" ${trip.keep_cost ? 'checked' : ''}> 全程费用估算不增加</label>`;
+  guards.innerHTML = `<div class="guard-heading"><strong>规划约束</strong><span>检查保护日期、预算和活动时间</span></div><div class="guard-days"><span>保护日期</span>${trip.days.map(day => `<button type="button" class="guard-day ${trip.protected_days?.includes(day.day) ? 'active' : ''}" data-lock-day="${day.day}" aria-pressed="${trip.protected_days?.includes(day.day) ? 'true' : 'false'}">第 ${day.day} 天</button>`).join('')}</div><label class="guard-cost"><input type="checkbox" id="keep-cost" ${trip.keep_cost ? 'checked' : ''}> 全程费用估算不增加</label>`;
   chips.after(guards);
   guards.querySelectorAll('[data-lock-day]').forEach(button => {
     button.onclick = () => {
       const day = Number(button.dataset.lockDay);
       const locked = new Set(trip.protected_days || []);
       if (locked.has(day)) locked.delete(day); else locked.add(day);
-      if (locked.size === trip.duration) return toast('至少保留一天可供 AI 调整');
+      if (locked.size === trip.duration) return toast('至少保留一天可供调整');
       trip.protected_days = [...locked].sort((a,b) => a-b);
+      updateWeatherCard(trip);
       button.classList.toggle('active', locked.has(day));
       button.setAttribute('aria-pressed', String(locked.has(day)));
       persistTripState();
@@ -134,7 +227,7 @@ function renderCopilotControls(trip) {
   const history = document.createElement('div');
   history.className = 'copilot-history';
   const entries = (trip.conversation || []).slice(-6);
-  history.innerHTML = `<div class="copilot-history-title">对话记录 <span>${(trip.conversation || []).length / 2 || 0} 轮</span></div>${entries.length ? entries.map(entry => `<div class="copilot-message ${entry.role === 'user' ? 'from-user' : 'from-agent'}"><span>${entry.role === 'user' ? '你' : 'Trip Agent'}</span><p>${esc(entry.text)}</p></div>`).join('') : '<p class="history-empty">生成行程后，在这里提出修改要求，AI 的建议会先显示供你确认。</p>'}`;
+  history.innerHTML = `<div class="copilot-history-title">对话记录 <span>${(trip.conversation || []).length / 2 || 0} 轮</span></div>${entries.length ? entries.map(entry => `<div class="copilot-message ${entry.role === 'user' ? 'from-user' : 'from-agent'}"><span>${entry.role === 'user' ? '你' : 'Trip Agent'}</span><p>${esc(entry.text)}</p></div>`).join('') : '<p class="history-empty">生成行程后，在这里提出修改要求，修改建议将先显示供你确认。</p>'}`;
   guards.after(history);
 };
 
@@ -171,53 +264,91 @@ $('plan-form').onsubmit = async event => {
   if (!start_date || !end_date || start_date < today || !Number.isInteger(duration) || duration < 1 || duration > 10) return toast('请选择未来 1–10 天的日期范围');
   if (!Number.isInteger(party_size) || party_size < 1 || party_size > 12) return toast('人数应为 1–12 人');
   if (!Number.isInteger(budget) || budget < 100 || budget > 100000) return toast('预算应为 100–100000 元');
-  const button = $('generate-btn');
-  button.disabled = true;
-  button.innerHTML = 'DeepSeek 正在规划…';
+  const input = {origin, destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements};
+  await createTrip(false, input);
+};
+
+async function createTrip(demo, input = {}) {
+  const buttons = [$('generate-btn'), $('showcase-trip-btn'), $('sample-trip-btn')].filter(Boolean);
+  if (buttons.some(b => b.disabled)) return;
+  const button = demo ? $('showcase-trip-btn') : $('generate-btn');
+  const label = button.innerHTML;
+  buttons.forEach(b => b.disabled = true);
+  button.textContent = demo ? '正在打开示例…' : '团队正在规划…';
+  const progress = $('plan-progress');
+  progress.hidden = false;
+  progress.textContent = demo ? '加载成都示例' : '准备协作规划';
   try {
-    const result = await apiPost('/api/trips/generate', {origin, destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements});
+    const result = await apiPost(demo ? '/api/demo/generate' : '/api/trips/generate', input, progress, demo ? null : tripMemory.active());
+    if (!demo) tripMemory.refresh();
     const trip = total({
-      id: crypto.randomUUID(), origin, destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements,
-      source: 'deepseek', previous: null, days: result.days,
-      complete_plan: true, protected_days: [], keep_cost: false, conversation: [],
-      data_note: `DeepSeek 规划参考：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${party_size} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`
+      id:crypto.randomUUID(), ...(demo ? result.trip : input), ...runFields(result),
+      source: demo ? 'demo' : 'modelflare', previous:null, days:result.days,
+      complete_plan:true, protected_days:[], keep_cost:false, conversation:[],
+      data_note: cleanSummary(result.summary) + '。费用为全员估算，票价、酒店房源和开放时间需另行核实。'
     });
     selected = 0;
     save(trip);
+    progress.hidden = true;
     $('itinerary').scrollIntoView({behavior:'smooth'});
-    toast('DeepSeek 行程已生成并保存在当前浏览器');
+    toast(demo ? '已打开成都示例，未调用模型' : '新行程已保存在当前浏览器' + (result.memory_warning ? '。' + result.memory_warning : ''));
   } catch (error) {
-    toast(error.message || '生成失败，请重试');
+    progress.textContent = error.message;
+    toast(error.message);
   } finally {
-    button.disabled = false;
-    button.innerHTML = '生成我的行程 <span>↗</span>';
+    buttons.forEach(b => b.disabled = false);
+    button.innerHTML = label;
   }
-};
+}
+
+$('showcase-trip-btn').onclick = () => createTrip(true);
+if ($('sample-trip-btn')) $('sample-trip-btn').onclick = () => createTrip(true);
+const prefKey = 'trip-agent-preferences';
+function remember() {
+  try {
+    if ($('remember-prefs').checked) localStorage.setItem(prefKey, selectedPreferences());
+    else localStorage.removeItem(prefKey);
+  } catch { toast('浏览器无法保存偏好'); }
+}
+try {
+  const prefs = localStorage.getItem(prefKey);
+  if (prefs !== null) { $('remember-prefs').checked = true; setPreferences(prefs.split('、')); }
+} catch {}
+$('remember-prefs').onchange = remember;
+$('plan-form').addEventListener('click', event => {
+  if (event.target.closest('[data-preference],[data-preset]')) remember();
+});
 
 revise = async function (event) {
-  if (current?.source !== 'deepseek') return demoRevise(event);
   event.preventDefault();
+  if (!current.complete_plan) return toast('旧行程仅支持手动编辑，请重新生成完整计划。');
   const instruction = $('instruction').value.trim();
   if (!instruction) return toast('请输入调整要求');
   const button = $('revise-form').querySelector('button[type="submit"]');
   button.disabled = true;
-  button.textContent = 'DeepSeek 正在调整…';
+  button.textContent = '正在调整…';
+  const progress = document.createElement('div');
+  progress.className = 'team-progress';
+  progress.setAttribute('role','status');
+  $('revise-form').after(progress);
   const before = copy(current);
+  const profile = before.source === 'demo' ? null : tripMemory.active();
   try {
-    const result = await apiPost('/api/trips/revise', {
-      trip: {origin: before.origin, destination: before.destination, start_date: before.start_date, duration: before.duration, party_size: before.party_size || 1, budget: before.budget, complete_plan: !!before.complete_plan, days: before.days},
+    const result = await apiPost(before.source === 'demo' ? '/api/demo/revise' : '/api/trips/revise', {
+      trip: {origin: before.origin, destination: before.destination, start_date: before.start_date, duration: before.duration, party_size: before.party_size || 1, budget: before.budget, complete_plan: !!before.complete_plan, days: before.days, preferences:before.preferences, custom_requirements:before.custom_requirements},
+      conversation:before.conversation || [],
       instruction, protected_days: before.protected_days || [], keep_cost: !!before.keep_cost
-    });
-    if (current?.id !== before.id) return toast('当前行程已切换，请在新行程中重新提交调整');
-    showRevisionPreview(before, result, instruction, button);
+    }, progress, profile);
+    if (current?.id !== before.id || !button.isConnected) return toast('行程已切换，请重新提交调整');
+    showRevisionPreview(before, result, instruction, button, profile);
   } catch (error) {
     toast(error.message || '调整失败，请重试');
     button.disabled = false;
     button.textContent = '调整行程 ↗';
-  }
+  } finally { progress.remove(); }
 };
 
-function showRevisionPreview(before, result, instruction, submitButton) {
+function showRevisionPreview(before, result, instruction, submitButton, profile) {
   document.querySelector('.revision-preview')?.remove();
   const oldCost = total(copy(before)).estimated_total;
   const newCost = total({days:result.days}).estimated_total;
@@ -227,45 +358,60 @@ function showRevisionPreview(before, result, instruction, submitButton) {
   card.innerHTML = `<div class="preview-top"><span class="section-kicker">REVIEW AI CHANGES</span><h4>先看改动，再决定是否应用</h4><p>${esc(result.summary)}</p></div><div class="preview-checks"><span>✓ 受保护日期未改变</span><span>✓ 时间与预算检查通过</span><span>估算费用${delta > 0 ? '增加' : delta < 0 ? '减少' : '不变'}${delta === 0 ? '' : ` ${money(Math.abs(delta))}`}</span></div>${result.changed_days.map(n => {
     const old = before.days[n-1], next = result.days[n-1];
     const rows = day => [
-      ...day.activities.map(a => `<li><time>${esc(a.time)}</time><span>${esc(a.place)} · ${money(a.cost)}</span></li>`),
-      ...(day.meals || []).map(m => `<li><time>餐饮</time><span>${esc(m.meal_type)} ${esc(m.place)} · ${money(m.cost)}</span></li>`),
-      ...(day.lodging ? [`<li><time>住宿</time><span>${esc(day.lodging.name)} · ${money(day.lodging.cost)}</span></li>`] : []),
-      `<li><time>市内交通</time><span>${money(day.transport_cost)}</span></li>`,
-      ...(day.travel_legs || []).map(l => `<li><time>${esc(l.phase)}</time><span>${esc(l.mode)} ${esc(l.from)} → ${esc(l.to)} · ${money(l.cost)}</span></li>`)
+      `<li><time>主题</time><span>${esc(day.title)}</span></li>`,
+      ...day.activities.map(a => `<li><time>${esc(a.time)}</time><span>${esc(a.place)} · ${esc(a.duration_minutes)} 分钟 · ${money(a.cost)}<br>${esc(a.description)}</span></li>`),
+      ...(day.weather_backup ? ['<li><time>天气备选</time><span>' + esc(day.weather_backup) + '</span></li>'] : []),
+      ...(day.meals || []).map(m => `<li><time>${esc(m.time)}</time><span>${esc(m.meal_type)} ${esc(m.place)} · ${money(m.cost)}<br>${esc(m.description)}</span></li>`),
+      ...(day.lodging ? [`<li><time>住宿</time><span>${esc(day.lodging.area)} · ${esc(day.lodging.name)} · ${money(day.lodging.cost)}<br>${esc(day.lodging.description)}</span></li>`] : []),
+      `<li><time>市内交通</time><span>${esc(day.transport_plan)} · ${money(day.transport_cost)}</span></li>`,
+      ...(day.travel_legs || []).map(l => `<li><time>${esc(l.phase)}</time><span>${esc(l.mode)} ${esc(l.from)} → ${esc(l.to)} · ${esc(l.duration_minutes)} 分钟 · ${money(l.cost)}<br>${esc(l.description)}</span></li>`)
     ].join('');
-    return `<div class="preview-day"><h5>第 ${n} 天 · ${esc(next.title)}</h5><div class="preview-columns"><div><strong>原计划</strong><ul>${rows(old)}</ul></div><div><strong>AI 建议</strong><ul>${rows(next)}</ul></div></div></div>`;
+    return `<div class="preview-day"><h5>第 ${n} 天 · ${esc(next.title)}</h5><div class="preview-columns"><div><strong>原计划</strong><ul>${rows(old)}</ul></div><div><strong>修改建议</strong><ul>${rows(next)}</ul></div></div></div>`;
   }).join('')}<div class="preview-actions"><button type="button" class="preview-dismiss">放弃建议</button><button type="button" class="preview-apply">应用修改</button></div>`;
+  card.querySelector('.preview-actions').before(describeRun(result));
+  const remember = tripMemory.preview(card, result.memory_preview);
   document.querySelector('.assistant-box').append(card);
   card.scrollIntoView({behavior:'smooth', block:'center'});
   const close = () => {card.remove(); submitButton.disabled=false; submitButton.textContent='调整行程 ↗';};
   card.querySelector('.preview-dismiss').onclick = () => {close(); toast('已放弃这次建议，原行程保持不变');};
-  card.querySelector('.preview-apply').onclick = () => {
+  card.querySelector('.preview-apply').onclick = async () => {
     if (current?.id !== before.id || JSON.stringify(current.days) !== JSON.stringify(before.days) ||
         JSON.stringify(current.protected_days || []) !== JSON.stringify(before.protected_days || []) ||
         !!current.keep_cost !== !!before.keep_cost) {
       close(); return toast('行程或约束已变化，请重新生成建议');
     }
     const old = copy(before); old.previous = null;
+    delete old.memory_undo;
+    delete current.memory_undo;
+    Object.assign(current, runFields(result));
     current.days = result.days;
+    current.route_cache = {};
+    selected = result.changed_days[0] - 1;
+    if (current.source !== 'demo') current.source = 'modelflare';
     current.previous = old;
-    current.data_note = `DeepSeek 调整：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${current.party_size || 1} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`;
+    current.data_note = `行程调整：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${current.party_size || 1} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`;
     current.conversation = [...(current.conversation || []), {role:'user', text:instruction}, {role:'agent', text:result.summary}].slice(-12);
     save(total(current));
     toast(`已应用第 ${result.changed_days.join('、')} 天的修改，可撤销`);
+    if (remember?.checked) {
+      const applied = current;
+      const status = await tripMemory.confirmChange(applied, result.memory_preview, instruction, profile);
+      if (current === applied) toast('已应用修改。' + status);
+    }
   };
 }
 
-renderTrip();
-fetch('/api/health', {cache:'no-store'})
-  .then(response => response.ok ? response.json() : null)
-  .then(status => {
-    if (status?.ready) {
-      document.querySelector('.nav-tag').innerHTML = '<i class="status-dot"></i> DeepSeek AI 已连接';
-      document.querySelector('.form-footnote').textContent = 'DeepSeek 全程规划 · Open-Meteo 天气 · 酒店房源和交通票价未实时核验';
-    } else {
-      document.querySelector('.nav-tag').innerHTML = '<i class="status-dot status-off"></i> AI 服务未就绪';
-    }
-  })
-  .catch(() => {
-    document.querySelector('.nav-tag').innerHTML = '<i class="status-dot status-off"></i> AI 服务未就绪';
-  });
+async function checkProvider() {
+  const tag = document.querySelector('.nav-tag');
+  try {
+    const state = await (await fetch('/api/health', {cache:'no-store'})).json();
+    const dot = document.createElement('i');
+    dot.className = 'status-dot' + (state.ready ? '' : ' status-off');
+    tag.replaceChildren(dot, state.ready ? state.model + ' · 已配置' : '本地示例可用');
+    document.querySelector('.form-footnote').textContent = state.ready
+      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : '地点待核实') + ' · 价格为估算'
+      : '生成新行程需配置 Modelflare 密钥，可先尝试完整示例。';
+  } catch { tag.textContent = '请检查本地服务'; }
+}
+checkProvider();
+window.addEventListener('focus', checkProvider);
