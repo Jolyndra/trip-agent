@@ -4,6 +4,25 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 SHANGHAI = timezone(timedelta(hours=8))
+MEAL_MINUTES = 60
+CHANGE_FIELDS = {
+    "title": "每日标题",
+    "activities": "景点与活动",
+    "meals": "餐饮",
+    "lodging": "住宿",
+    "travel_legs": "往返交通",
+    "transport_plan": "市内交通安排",
+    "transport_cost": "市内交通费用",
+    "weather_backup": "天气备选",
+}
+COST_LOCK = re.compile(
+    r"(?:花费|费用|成本|预算|总价)(?:(?:不能|不要|不得|不再|别|不)(?:增加|提高|上涨|变多|涨)|(?:保持)?不变)"
+    r"|不增加(?:花费|费用|成本|预算|总价)"
+)
+STAY_LOCK = re.compile(
+    r"(?:住宿|酒店|宾馆|民宿)(?:保持)?(?:不变|原样|别动|不改|不换|照旧)|"
+    r"(?:不换|别换|保留|不改|不要改|不调整|保持)(?:原有|原来|原定)?的?(?:住宿|酒店|宾馆|民宿)"
+)
 
 
 def today():
@@ -81,9 +100,10 @@ def scope(data, trip):
         raise ValueError("保护条件格式错误")
     locked = {number(n, 1, count, "保护日期") for n in locks}
     targets = set()
+    lock_others = False
     for part in re.split(r"[，,。；;！\n]|但是|然后", instruction):
-        # "第二天晚出发且费用保持不变" limits cost, not edits to the day.
-        part = re.sub(r"(?:花费|费用|成本|预算|总价)(?:保持)?不变", "", part)
+        # A lock on a price, hotel or attraction need not lock the whole day.
+        part = STAY_LOCK.sub("", COST_LOCK.sub("", part))
         found = set()
         for raw in re.findall(r"第\s*(\d+|[一二三四五六七八九十])\s*天", part):
             n = int(raw) if raw.isdigit() else "零一二三四五六七八九十".index(raw)
@@ -96,19 +116,24 @@ def scope(data, trip):
                     break
             else:
                 raise ValueError("指定日期不在行程中")
-        if re.search(r"保留|不变|不要改|别改|不修改|不动|锁定", part):
+        protect = re.search(
+            r"保留(?:原有|原来)?(?:的)?(?:第|\d)|不变|不要改|不要动|别改|别动|不修改|不动|锁定|原样",
+            re.sub(r"\s+", "", part),
+        )
+        if protect and re.search(r"其他|其余|别的|剩余", part):
+            lock_others = True
+        elif protect:
             locked.update(found)
         else:
             targets.update(found)
+    if lock_others:
+        if not targets:
+            raise ValueError("请指明需要修改的日期")
+        locked.update(set(range(1, count + 1)) - targets)
     allowed = (targets or set(range(1, count + 1))) - locked
     if not allowed:
         raise ValueError("目标日期已被保护，请先解除保护")
-    keep = data.get("keep_cost", False) or bool(
-        re.search(
-            r"(?:花费|费用|成本|预算|总价)(?:(?:不|不能|不得|不要)增加|(?:保持)?不变)|不增加(?:花费|费用|成本|预算)",
-            instruction,
-        )
-    )
+    keep = data.get("keep_cost", False) or bool(COST_LOCK.search(instruction))
     history = rows(data.get("conversation", []), 0, 12, "对话记录")
     memory = [
         {
@@ -122,6 +147,7 @@ def scope(data, trip):
         allowed_days=sorted(allowed),
         protected_days=sorted(locked),
         keep_cost=keep,
+        keep_lodging=bool(STAY_LOCK.search(instruction)),
         conversation=memory,
     )
 
@@ -163,7 +189,7 @@ def clean_day(raw, n, count):
             raise ValueError(label + "活动时间冲突")
         finish = at + item["duration_minutes"]
         if finish > 1440:
-            raise ValueError(label + "活动超过当日结束时间")
+            raise ValueError(label + "活动跨越午夜")
     if len({a["place"] for a in activities}) != len(activities):
         raise ValueError(label + "活动地点重复")
 
@@ -173,6 +199,20 @@ def clean_day(raw, n, count):
         meals.append(dict(**fields(item, "meal_type", "time", "place", "description"), cost=cost(item)))
     if len({m["meal_type"] for m in meals}) != len(meals):
         raise ValueError(label + "餐别重复")
+    previous_end = 0
+    for meal in sorted(meals, key=lambda m: m["time"]):
+        at = clock(meal["time"])
+        if at < previous_end:
+            raise ValueError(label + "用餐时间冲突，每餐预留 60 分钟")
+        previous_end = at + MEAL_MINUTES
+        if previous_end > 1440:
+            raise ValueError(label + "用餐跨越午夜")
+    for activity in activities:
+        at = clock(activity["time"])
+        for meal in meals:
+            meal_at = clock(meal["time"])
+            if at < meal_at + MEAL_MINUTES and meal_at < at + activity["duration_minutes"]:
+                raise ValueError(f"{label}{activity['place']}与{meal['meal_type']}时间冲突，每餐预留 60 分钟")
     stay = raw.get("lodging")
     if n < count:
         if not isinstance(stay, dict):
@@ -217,6 +257,83 @@ def total(days):
     )
 
 
+def endpoint(value, city):
+    """Allow a named terminal within the city, without matching arbitrary substrings."""
+    base = city.removesuffix("市") or city
+    return value in {city, base, base + "市"} or bool(
+        re.fullmatch(re.escape(base) + r"市?[\u4e00-\u9fffA-Za-z0-9·]{0,16}(?:站|机场|码头)(?:T\d+航站楼)?", value)
+    )
+
+
+def check_travel_legs(days, origin, destination, count):
+    expected = {} if origin == destination else {
+        "去程": (1, origin, destination), "返程": (count, destination, origin)
+    }
+    for day in days:
+        for leg in day["travel_legs"]:
+            phase = leg["phase"]
+            if phase in ("去程", "返程") and day["day"] != (1 if phase == "去程" else count):
+                raise ValueError(f"第 {day['day']} 天不应安排{phase}")
+            if phase not in expected:
+                raise ValueError("往返交通重复、阶段无效或同城行程包含跨城交通")
+            _, start, end = expected.pop(phase)
+            if not endpoint(leg["from"], start) or not endpoint(leg["to"], end):
+                raise ValueError(f"{phase}起终点应为 {start}→{end}，请检查起止城市")
+    if expected:
+        raise ValueError("缺少往返交通中的" + "、".join(expected))
+
+
+def check_budget(days, budget, maximum=None):
+    price = total(days)
+    if price <= 0:
+        raise ValueError("全部费用估算为 0，缺少可用的预算估算")
+    if price > budget:
+        raise ValueError(f"全员估算 {price} 元超过预算 {budget} 元")
+    if maximum is not None and price > maximum:
+        raise ValueError(f"全程费用不能增加，原估算 {maximum} 元，现估算 {price} 元")
+    return price
+
+
+def check_items(trip, limits, changed, price, previous):
+    def passed(key, label, detail):
+        return dict(id=key, label=label, status="passed", detail=detail)
+
+    def labels(numbers):
+        return "、".join(f"第 {i} 天" for i in numbers) or "无"
+
+    items = []
+    if limits:
+        items.append(passed(
+            "scope", "只修改允许日期",
+            f"受保护日期为{labels(limits['protected_days'])}，实际变更为{labels(changed)}",
+        ))
+    origin, dest = trip["origin"], trip["destination"]
+    legs = "同城未计算跨城交通" if origin == dest else f"首日 {origin} → {dest}，末日 {dest} → {origin}"
+    budget = f"估算 ¥{price}，预算 ¥{trip['budget']}"
+    if limits.get("keep_cost"):
+        budget += f"，不高于修改前 ¥{previous}"
+    items.extend([
+        passed("structure", "每日食宿齐全", f"共 {trip['duration']} 天，每日 1 至 3 餐，按过夜天数安排住宿"),
+        passed("timeline", "游览与用餐无重叠", "按活动时长及每餐 60 分钟检查，不跨午夜。通勤与班次需另行核对。"),
+        passed("travel_legs", "往返方向与日期正确", legs),
+        passed("budget", "全程费用在预算内", budget),
+        dict(id="price_verification", label="票价与开放情况待核实", status="unverified",
+             detail="未接入实时票价、房源库存和预约余量。场馆提示仅供参考，请在出发前核实。"),
+    ])
+    return items
+
+
+def summary_text(value, price):
+    # Treat any free-form RMB amounts as untrusted. Retain the route and render the total once.
+    value = text(value, 350, "规划说明")
+    if re.search(r"(?:[¥￥]|人民币)|[\d零一二三四五六七八九十百千万]\s*(?:元|块)|(?:预算|费用|总计|合计|总价|估算)[^。]{0,9}\d", value):
+        parts = [s for s in re.split(r"[。；;！\n]", value)
+                 if s and not re.search(r"¥|￥|人民币|元|块|费用|预算|总计|合计|总价|估算", s)]
+        value = "。".join(parts[:2])[:290]
+        value = (value + "。" if value else "") + f"全员费用按明细合计约 {price} 元。"
+    return value
+
+
 def review(draft, state):
     trip = state["trip"]
     count = trip["duration"]
@@ -229,6 +346,8 @@ def review(draft, state):
             n = number(change.get("day"), 1, count, "指定日期")
             if n in seen or n not in limits["allowed_days"]:
                 raise ValueError("出现重复、未指定或受保护日期")
+            if limits.get("keep_lodging"):
+                change = dict(change, lodging=old[n - 1]["lodging"])
             days[n - 1] = clean_day(change, n, count)
             seen.add(n)
         changed = [i for i in sorted(seen) if days[i - 1] != old[i - 1]]
@@ -237,33 +356,30 @@ def review(draft, state):
     else:
         days = normalize(draft.get("days"), count)
         changed = list(range(1, count + 1))
-    origin, destination = trip["origin"], trip["destination"]
-    required = (
-        []
-        if origin == destination
-        else [(1, "去程", origin, destination), (count, "返程", destination, origin)]
-    )
-    actual = [
-        (day["day"], leg["phase"], leg["from"], leg["to"]) for day in days for leg in day["travel_legs"]
-    ]
-    if sorted(actual) != sorted(required):
-        raise ValueError("跨城行程首日去程、末日返程各一段，起止城市与输入完全一致；同城留空")
-    price = total(days)
-    if price > trip["budget"]:
-        raise ValueError(f"全员估算 {price} 元超过预算 {trip['budget']} 元")
-    if limits.get("keep_cost") and price > total(old):
-        raise ValueError(f"全程费用不能增加，原估算 {total(old)} 元，现估算 {price} 元")
+    check_travel_legs(days, trip["origin"], trip["destination"], count)
+    previous = total(old) if old else None
+    price = check_budget(days, trip["budget"], previous if limits.get("keep_cost") else None)
+    changes = []
+    if old:
+        for n in changed:
+            fields = [
+                {"field": field, "label": label} for field, label in CHANGE_FIELDS.items()
+                if days[n - 1].get(field) != old[n - 1].get(field)
+            ]
+            changes.append({"day": n, "fields": fields})
     return dict(
         days=days,
         changed_days=changed,
-        summary=text(draft.get("summary"), 350, "规划说明"),
+        changes=changes,
+        summary=summary_text(draft.get("summary"), price),
         checks=dict(
             estimated_cost=price,
             budget=trip["budget"],
             within_budget=True,
-            previous_estimated_cost=total(old) if old else None,
-            cost_not_increased=not old or price <= total(old),
+            previous_estimated_cost=previous,
+            cost_not_increased=not old or price <= previous,
             protected_days=limits.get("protected_days", []),
             protected_days_unchanged=True,
+            items=check_items(trip, limits, changed, price, previous),
         ),
     )

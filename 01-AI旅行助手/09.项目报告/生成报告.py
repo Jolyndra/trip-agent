@@ -68,12 +68,12 @@ def table(lines):
     rows = [row for row in rows if not all(re.fullmatch(r'[-: ]+', cell) for cell in row)]
     item = document.add_table(rows=0, cols=len(rows[0]))
     item.autofit = False
-    widths = {2: [3.8, 2.7], 3: [1.35, 1.55, 3.6]}.get(len(rows[0]), [6.5 / len(rows[0])] * len(rows[0]))
+    widths = {2: [1.45, 5.05], 3: [1.35, 1.55, 3.6]}.get(len(rows[0]), [6.5 / len(rows[0])] * len(rows[0]))
     # The test table needs more space for the rule description.
     if rows[0][0] == '测试项':
         widths = [1.6, 4.25, .65]
     if rows[0][0] == '需求编号':
-        widths = [.8, 1.7, 4.0]
+        widths = [1.0, 1.65, 3.85]
     for column, width in zip(item.columns, widths):
         column.width = Inches(width)
     for i, row in enumerate(rows):

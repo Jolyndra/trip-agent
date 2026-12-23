@@ -48,3 +48,8 @@
 .weather-card .weather-backup{border-top:1px solid #8393a537;padding-top:9px}
 .weather-adjust{border:1px solid currentColor;background:#ffffffa0;font-size:12px;color:inherit;cursor:pointer;padding:7px 10px;border-radius:8px;font-weight:600}
 .weather-adjust:disabled{opacity:.6;cursor:default}
+.one-liner{display:block;text-align:center;text-decoration:none}
+.plan-checks{margin:12px 0 18px}
+.plan-checks .preview-caveat{margin:6px 0;padding:6px 10px;line-height:1.65}
+.preview-field,.preview-caveat,.team-report,.plan-checks{overflow-wrap:anywhere}
+.preview-columns>div{min-width:0}

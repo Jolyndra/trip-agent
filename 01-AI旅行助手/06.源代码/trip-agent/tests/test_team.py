@@ -188,6 +188,7 @@ class Collaboration(unittest.TestCase):
                 self.assertIn("updates", state["feedback"]["previous_draft"])
                 day = deepcopy(trip["days"][1])
                 day["activities"][0]["time"] = "10:00"
+                day["activities"][0]["duration_minutes"] = 120
                 return dict(updates=[day], summary="延后")
             return dict(ok=True, note="通过")
 

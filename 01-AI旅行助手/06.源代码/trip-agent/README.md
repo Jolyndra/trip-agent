@@ -10,6 +10,8 @@
 | trip/weather.py | 天气字段解析、逐日影响分析、露天活动识别和备选方案检查 |
 | trip/memory/ | MemoryManager 组织读取与提交，profile.py 提取和筛选偏好，store.py 管理 SQLite 事务 |
 | web/memory.js | 匿名画像、记忆开关、查看与编辑、修改确认与撤销 |
+| web/api.js | 两个网页共用的请求、逐行进度、匿名限流标识与协作统计 |
+| web/demo.html、demo.js、demo.css、demo-sample.json | 一句话输入、本地解析、示例、预算环图、分享及保存到工作台 |
 | trip/gateway.py | 外部密钥、Modelflare 请求、JSON 解析及工具返回 |
 | trip/tools.py | 天气缓存、高德地点与步行查询、地图定位及 OSRM |
 | trip/domain.py | 参数、时间、旅行费用、保护日期和局部合并 |
@@ -37,6 +39,12 @@
 POST 使用 application/json。规划接口默认一次返回 JSON。请求头 Accept 设为 application/x-ndjson 可接收进度，每行一个含 type 和 data 的对象。progress 表示阶段变化，result 表示最终方案，error 表示失败。流建立后即使 HTTP 状态为 200 也须检查终止事件。
 
 生成请求包含 origin、destination、start_date、end_date、duration、party_size、budget，可选 preferences 和 custom_requirements。日期格式 YYYY-MM-DD，含起止日。修改请求包含 trip 和 instruction，可选 protected_days、keep_cost 和 conversation。trip 需带上完整 days。返回 days、summary、checks、changed_days、weather、trace、model 和 calls。示例生成还返回输入 trip。
+
+## 结果校验
+
+生成与修改在服务端检查活动和每餐 60 分钟的占用时段、跨午夜、往返日期与方向、正数总价及预算上限。支持带城市前缀的车站或机场名。返回 `checks.items` 的每个核对项包含 id、label、status、detail。票价、房源与开放情况仍需确认。摘要金额以明细为准。
+
+修改接受“第一天别动”“其他天不变”“总费用不增加”“住宿不变”等限制。返回 `changes` 逐日列出实际修改的字段，预览用这些字段对照原计划，应用后可以撤销。手动编辑后清除原核对结论。浏览器使用 `X-Trip-Client` 区分限流来源，和跨会话画像标识相互独立。
 
 ## 工作流与天气
 

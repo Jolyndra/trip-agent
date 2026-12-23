@@ -1,6 +1,7 @@
 """Modelflare Chat Completions transport. No credentials in the browser or messages."""
 
 import json
+import math
 import os
 import threading
 import time
@@ -75,6 +76,16 @@ def parse_object(raw):
     raise BadAnswer("模型没有返回有效的 JSON 对象")
 
 
+def time_limit(name, default, upper):
+    try:
+        value = float(os.getenv(name, default))
+        if math.isfinite(value) and 0 < value <= upper:
+            return value
+    except ValueError:
+        pass
+    return default
+
+
 class Gateway:
     """Per-run model budget, shared by all workers."""
 
@@ -87,14 +98,24 @@ class Gateway:
         self.key, self.model, self.url = key, model, base + "/chat/completions"
         self.calls = 0
         self.lock = threading.Lock()
-        self.deadline = time.monotonic() + 280
+        self.deadline = time.monotonic() + time_limit("TRIP_AGENT_MODEL_BUDGET", 280, 300)
+        self.timeout = time_limit("TRIP_AGENT_MODEL_TIMEOUT", 110, 300)
+        self.usage = dict(input_tokens=0, output_tokens=0, cached_tokens=0, reported_calls=0, retries=0)
+
+    def _record_usage(self, usage):
+        if not isinstance(usage, dict):
+            return
+        details = usage.get("prompt_tokens_details") or {}
+        cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+        values = (usage.get("prompt_tokens"), usage.get("completion_tokens"), cached)
+        if all(type(n) is int and n >= 0 for n in values):
+            with self.lock:
+                self.usage["input_tokens"] += values[0]
+                self.usage["output_tokens"] += values[1]
+                self.usage["cached_tokens"] += values[2]
+                self.usage["reported_calls"] += 1
 
     def complete(self, messages, tools=None):
-        with self.lock:
-            remaining = self.deadline - time.monotonic()
-            if self.calls >= 16 or remaining <= 0:
-                raise GatewayError("已达到本次规划的请求或时间上限，请缩短行程后重试")
-            self.calls += 1
         body = {"model": self.model, "messages": messages, "stream": False}
         if tools:
             body.update(tools=tools, tool_choice="auto")
@@ -105,29 +126,46 @@ class Gateway:
             data=compact(body).encode(),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.key},
         )
-        try:
-            result = read_json(req, min(110, remaining))
-            choice = result["choices"][0]
-            if choice.get("finish_reason") == "length":
-                raise GatewayError("模型输出被截断，请减少行程天数")
-            message = choice["message"]
-            if not isinstance(message, dict):
-                raise TypeError
-            return message
-        except urllib.error.HTTPError as exc:
-            reason = {
-                400: "请检查模型 ID 与接口参数",
-                401: "请检查密钥",
-                402: "请检查账户余额",
-                403: "请检查模型分组权限",
-                404: "请检查接口地址和模型 ID",
-                429: "请求过于频繁，请稍后再试",
-            }.get(exc.code, "请稍后重试")
-            raise GatewayError(f"Modelflare HTTP {exc.code}，{reason}") from None
-        except (OSError, TimeoutError):
-            raise GatewayError("无法连接 Modelflare 或请求超时") from None
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            raise GatewayError("Modelflare 响应格式异常") from None
+        for attempt in range(2):
+            with self.lock:
+                remaining = self.deadline - time.monotonic()
+                if self.calls >= 16 or remaining <= 0:
+                    raise GatewayError("已达到本次规划的请求或时间上限，请缩短行程后重试")
+                self.calls += 1
+                self.usage["retries"] += attempt
+            try:
+                result = read_json(req, min(self.timeout, remaining))
+                self._record_usage(result.get("usage"))
+                choice = result["choices"][0]
+                if choice.get("finish_reason") == "length":
+                    raise BadAnswer("模型输出被截断，请减少行程天数")
+                message = choice["message"]
+                if not isinstance(message, dict):
+                    raise TypeError
+                if not message.get("tool_calls"):
+                    parse_object(message.get("content"))
+                return message
+            except urllib.error.HTTPError as exc:
+                reason = {
+                    400: "请检查模型 ID 与接口参数",
+                    401: "请检查密钥",
+                    402: "请检查账户余额",
+                    403: "请检查模型分组权限",
+                    404: "请检查接口地址和模型 ID",
+                    429: "请求过于频繁，请稍后再试",
+                }.get(exc.code, "请稍后重试")
+                error = f"Modelflare HTTP {exc.code}，{reason}"
+                if exc.code not in (408, 429) and not 500 <= exc.code <= 599:
+                    raise GatewayError(error) from None
+            except OSError:
+                error = "无法连接 Modelflare 或请求超时"
+            except BadAnswer as exc:
+                error = str(exc)
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+                error = "Modelflare 响应格式异常"
+            if attempt or self.deadline - time.monotonic() <= 1:
+                raise GatewayError(error)
+            time.sleep(0.5)
 
     def ask(self, role, task, context, tools=None, execute=None):
         messages = [

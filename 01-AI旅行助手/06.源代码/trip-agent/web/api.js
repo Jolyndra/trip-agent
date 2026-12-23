@@ -1,0 +1,60 @@
+// The rate-limit identifier is independent of the opt-in memory identifier.
+const tripClientId = (() => {
+  const key = 'trip-agent-client-v1';
+  try {
+    const id = localStorage.getItem(key);
+    if (/^[A-Za-z0-9_-]{8,64}$/.test(id || '')) return id;
+    const next = crypto.randomUUID();
+    localStorage.setItem(key, next);
+    return next;
+  } catch { return crypto.randomUUID(); }
+})();
+
+async function apiPost(path, body, progress, profile = null) {
+  let response;
+  try {
+    const headers = {'X-Trip-Client':tripClientId, 'Content-Type': 'application/json', 'Accept': progress ? 'application/x-ndjson' : 'application/json'};
+    if (profile && (path.startsWith('/api/memory/') || path.startsWith('/api/trips/'))) {
+      headers['X-Trip-Profile'] = profile;
+    }
+    response = await fetch(path, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(progress ? 330000 : 125000)
+    });
+  } catch (error) {
+    if (error.name === 'TimeoutError') throw new Error('请求超时，请检查协作记录后重试。');
+    throw new Error('暂时无法连接行程服务，请检查本地服务或网络。');
+  }
+  if (!response.headers.get('Content-Type')?.includes('ndjson')) {
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || '请求失败，请重试');
+    return result;
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) throw new Error('响应中断，行程未保存，请重试。');
+    buffer += value;
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      const {type, data} = JSON.parse(line);
+      if (type === 'error') throw new Error(data);
+      if (type === 'result') return data;
+      progress.hidden = false;
+      progress.textContent = data.name + ' · ' + data.message;
+    }
+  }
+}
+
+function runFields(result) {
+  return {
+    trace:result.trace, model:result.model, calls:result.calls,
+    checks:result.checks, elapsed_s:result.elapsed_s, usage:result.usage,
+    weather:result.weather, weather_guide:result.weather_guide, outdoor_places:result.outdoor_places,
+    weather_checked_at:Date.now(), weather_error:''
+  };
+}

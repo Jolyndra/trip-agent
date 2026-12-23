@@ -77,43 +77,42 @@ async function ensureWeather(trip) {
   }
 }
 
-async function apiPost(path, body, progress, profile = null) {
-  let response;
-  try {
-    const headers = {'Content-Type': 'application/json', 'Accept': progress ? 'application/x-ndjson' : 'application/json'};
-    if (profile && (path.startsWith('/api/memory/') || path.startsWith('/api/trips/'))) {
-      headers['X-Trip-Profile'] = profile;
+function checkBadges(checks) {
+  return (checks?.items || []).map(item => {
+    const ok = item.status === 'passed';
+    return `<span class="trust-check ${ok ? 'check-pass' : 'check-warn'}" title="${esc(item.detail)}">${ok ? '✓' : '△'} ${esc(item.label)}</span>`;
+  }).join('');
+}
+
+function checkNotes(checks) {
+  return (checks?.items || []).filter(x => x.status !== 'passed' && x.detail)
+    .map(x => `<p class="preview-caveat">${esc(x.detail)}</p>`).join('');
+}
+
+function fieldText(day, field) {
+  switch (field) {
+    case 'transport_cost': return money(day.transport_cost);
+    case 'activities': return day.activities.map(a => `${a.time} ${a.place}（${a.category}） · ${a.duration_minutes} 分钟 · ${money(a.cost)}\n${a.description}`).join('\n');
+    case 'meals': return day.meals.map(m => `${m.time} ${m.meal_type} ${m.place} · ${money(m.cost)}\n${m.description}`).join('\n');
+    case 'lodging': {
+      const h = day.lodging;
+      return h ? `${h.area} · ${h.name} · ${money(h.cost)}\n${h.description}` : '无';
     }
-    response = await fetch(path, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(progress ? 320000 : 125000)
-    });
-  } catch {
-    throw new Error('暂时无法连接行程服务，请检查本地服务或网络。');
+    case 'travel_legs': return day.travel_legs.map(l => `${l.phase} ${l.mode} ${l.from} → ${l.to} · ${l.duration_minutes} 分钟 · ${money(l.cost)}\n${l.description}`).join('\n') || '无';
+    default: return day[field] || '无';
   }
-  if (!response.headers.get('Content-Type')?.includes('ndjson')) {
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '请求失败，请重试');
-    return result;
-  }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  while (true) {
-    const {value, done} = await reader.read();
-    if (done) throw new Error('响应中断，行程未保存，请重试。');
-    buffer += value;
-    const lines = buffer.split('\n');
-    buffer = lines.pop();
-    for (const line of lines) {
-      const {type, data} = JSON.parse(line);
-      if (type === 'error') throw new Error(data);
-      if (type === 'result') return data;
-      progress.hidden = false;
-      progress.textContent = data.name + ' · ' + data.message;
-    }
-  }
+}
+
+function fieldDiff(before, result) {
+  return result.changes.map(({day, fields}) => {
+    const original = before.days[day - 1], next = result.days[day - 1];
+    const rows = fields.map(({field,label}) => `<div class="preview-field"><h6>${esc(label)}</h6>
+      <div class="preview-columns">
+        <div><strong>原计划</strong><p class="preview-diff-text">${esc(fieldText(original, field))}</p></div>
+        <div><strong>修改建议</strong><p class="preview-diff-text">${esc(fieldText(next, field))}</p></div>
+      </div></div>`).join('');
+    return `<div class="preview-day"><h5>第 ${day} 天 · ${esc(next.title)} <small>${fields.length} 项变更</small></h5>${rows}</div>`;
+  }).join('');
 }
 
 function describeRun(result) {
@@ -122,6 +121,14 @@ function describeRun(result) {
   const title = document.createElement('summary');
   title.textContent = result.model === 'demo' ? '查看示例流程 · 本地规则，未调用模型' :
     '查看协作记录 · ' + result.model + ' · ' + result.calls + ' 次模型请求';
+  if (result.model !== 'demo') {
+    if (Number.isFinite(result.elapsed_s)) title.textContent += ' · ' + result.elapsed_s.toFixed(1) + ' 秒';
+    const u = result.usage;
+    if (u?.reported_calls) {
+      title.textContent += ' · ' + (u.input_tokens + u.output_tokens).toLocaleString() + ' tokens';
+      if (u.reported_calls < result.calls) title.textContent += '（部分请求）';
+    }
+  }
   details.append(title);
   for (const item of result.trace.filter(step => step.status !== 'active')) {
     const row = document.createElement('div');
@@ -134,12 +141,6 @@ function describeRun(result) {
     details.append(row);
   }
   return details;
-}
-
-function runFields(result) {
-  return {trace:result.trace, model:result.model, calls:result.calls, weather:result.weather,
-          weather_guide:result.weather_guide, outdoor_places:result.outdoor_places,
-          weather_checked_at:Date.now(), weather_error:''};
 }
 
 renderTrip = function () {
@@ -168,6 +169,13 @@ renderTrip = function () {
     });
   }
   renderCostsAndEssentials(current);
+  if (current.checks?.items?.length) {
+    const status = document.createElement('section');
+    status.className = 'plan-checks';
+    status.innerHTML = '<div class="trust-checks"><span class="trust-title">系统核对</span>' +
+      checkBadges(current.checks) + '</div>' + checkNotes(current.checks);
+    document.querySelector('.note').after(status);
+  }
   const help = document.querySelector('.assistant-box p');
   if (help && current.complete_plan && current.source !== 'demo') help.textContent = '告诉助手想调整哪一天、希望保留什么，以及预算或节奏要求。仅更新相关日期，可撤销上次修改。';
   if (current.trace?.length) document.querySelector('.note').after(describeRun(current));
@@ -355,19 +363,14 @@ function showRevisionPreview(before, result, instruction, submitButton, profile)
   const delta = newCost - oldCost;
   const card = document.createElement('section');
   card.className = 'revision-preview';
-  card.innerHTML = `<div class="preview-top"><span class="section-kicker">REVIEW AI CHANGES</span><h4>先看改动，再决定是否应用</h4><p>${esc(result.summary)}</p></div><div class="preview-checks"><span>✓ 受保护日期未改变</span><span>✓ 时间与预算检查通过</span><span>估算费用${delta > 0 ? '增加' : delta < 0 ? '减少' : '不变'}${delta === 0 ? '' : ` ${money(Math.abs(delta))}`}</span></div>${result.changed_days.map(n => {
-    const old = before.days[n-1], next = result.days[n-1];
-    const rows = day => [
-      `<li><time>主题</time><span>${esc(day.title)}</span></li>`,
-      ...day.activities.map(a => `<li><time>${esc(a.time)}</time><span>${esc(a.place)} · ${esc(a.duration_minutes)} 分钟 · ${money(a.cost)}<br>${esc(a.description)}</span></li>`),
-      ...(day.weather_backup ? ['<li><time>天气备选</time><span>' + esc(day.weather_backup) + '</span></li>'] : []),
-      ...(day.meals || []).map(m => `<li><time>${esc(m.time)}</time><span>${esc(m.meal_type)} ${esc(m.place)} · ${money(m.cost)}<br>${esc(m.description)}</span></li>`),
-      ...(day.lodging ? [`<li><time>住宿</time><span>${esc(day.lodging.area)} · ${esc(day.lodging.name)} · ${money(day.lodging.cost)}<br>${esc(day.lodging.description)}</span></li>`] : []),
-      `<li><time>市内交通</time><span>${esc(day.transport_plan)} · ${money(day.transport_cost)}</span></li>`,
-      ...(day.travel_legs || []).map(l => `<li><time>${esc(l.phase)}</time><span>${esc(l.mode)} ${esc(l.from)} → ${esc(l.to)} · ${esc(l.duration_minutes)} 分钟 · ${money(l.cost)}<br>${esc(l.description)}</span></li>`)
-    ].join('');
-    return `<div class="preview-day"><h5>第 ${n} 天 · ${esc(next.title)}</h5><div class="preview-columns"><div><strong>原计划</strong><ul>${rows(old)}</ul></div><div><strong>修改建议</strong><ul>${rows(next)}</ul></div></div></div>`;
-  }).join('')}<div class="preview-actions"><button type="button" class="preview-dismiss">放弃建议</button><button type="button" class="preview-apply">应用修改</button></div>`;
+  const costText = delta === 0 ? '不变' : (delta > 0 ? '增加 ' : '减少 ') + money(Math.abs(delta));
+  card.innerHTML = `<div class="preview-top"><span class="section-kicker">REVIEW AI CHANGES</span>
+    <h4>先看改动，再决定是否应用</h4><p>${esc(result.summary)}</p></div>
+    <div class="preview-checks">${checkBadges(result.checks)}
+      <span class="trust-check check-cost">估算费用${costText}</span></div>
+    ${checkNotes(result.checks)}${fieldDiff(before, result)}
+    <div class="preview-actions"><button type="button" class="preview-dismiss">放弃建议</button>
+      <button type="button" class="preview-apply">应用修改</button></div>`;
   card.querySelector('.preview-actions').before(describeRun(result));
   const remember = tripMemory.preview(card, result.memory_preview);
   document.querySelector('.assistant-box').append(card);

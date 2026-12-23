@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0e2542"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><title>Trip Agent · 智能旅行规划助手</title>
-  <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/reference-home.css"><link rel="stylesheet" href="/design-polish.css?v=2"><link rel="stylesheet" href="/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/route-map.css"><link rel="stylesheet" href="/copilot.css"><link rel="stylesheet" href="/planner-upgrades.css?v=2"><link rel="stylesheet" href="/team.css?v=3">
+  <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/reference-home.css"><link rel="stylesheet" href="/design-polish.css?v=2"><link rel="stylesheet" href="/vendor/leaflet/leaflet.css"><link rel="stylesheet" href="/route-map.css"><link rel="stylesheet" href="/copilot.css?v=3"><link rel="stylesheet" href="/planner-upgrades.css?v=2"><link rel="stylesheet" href="/team.css?v=4">
 </head>
 <body>
   <header class="site-header"><div class="nav container">
     <a class="brand" href="#home" aria-label="Trip Agent 首页"><span class="brand-mark">✦</span><span>Trip<span class="brand-accent">Agent</span></span></a>
-    <nav aria-label="主导航"><a href="#planner">开始规划</a><a href="#itinerary">我的行程</a><a href="#how">使用指南</a></nav>
+    <nav aria-label="主导航"><a href="/demo.html">一句话体验</a><a href="#planner">开始规划</a><a href="#itinerary">我的行程</a><a href="#how">使用指南</a></nav>
     <span class="nav-tag"><i class="status-dot"></i> 本地演示模式</span>
   </div></header>
   <main id="home">
@@ -37,7 +37,7 @@
         </div>
         <button type="button" id="memory-open">管理记忆</button>
       </div>
-      <div class="form-bottom"><div class="quick-examples"><span>试试：</span><button type="button" data-preset="成都">成都美食漫游</button><button type="button" data-preset="上海">上海城市探索</button><button type="button" data-preset="杭州">杭州慢旅行</button></div><button class="primary-btn" id="generate-btn" type="submit">生成我的行程 <span>↗</span></button></div><button class="showcase-btn" id="showcase-trip-btn" type="button">无需密钥，打开完整示例行程 ↗</button><p class="form-footnote">总预算包含活动、餐饮、住宿及交通估算 · 实际票价和房价未实时查询</p><div class="team-progress" id="plan-progress" hidden role="status"></div></form>
+      <div class="form-bottom"><div class="quick-examples"><span>试试：</span><button type="button" data-preset="成都">成都美食漫游</button><button type="button" data-preset="上海">上海城市探索</button><button type="button" data-preset="杭州">杭州慢旅行</button></div><button class="primary-btn" id="generate-btn" type="submit">生成我的行程 <span>↗</span></button></div><button class="showcase-btn" id="showcase-trip-btn" type="button">无需密钥，打开完整示例行程 ↗</button><a class="showcase-btn one-liner" href="/demo.html">一句话生成行程 ↗</a><p class="form-footnote">总预算包含活动、餐饮、住宿及交通估算 · 实际票价和房价未实时查询</p><div class="team-progress" id="plan-progress" hidden role="status"></div></form>
     </div></section>
     </section>
     <section class="workspace container" id="itinerary"><div class="workspace-heading"><div><span class="section-kicker">YOUR ITINERARY</span><h2>行程工作台 <span class="heading-spark">✳</span></h2><p>按天查看安排，随时告诉助手你想怎么改。</p></div><button class="text-btn" id="new-trip-btn">＋ 新建行程</button></div>
@@ -64,5 +64,5 @@
     <div id="memory-status" role="status"></div>
   </dialog>
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="/local-store.js?v=10" defer></script><script src="/memory.js" defer></script><script src="/ai-integration.js?v=11" defer></script><script src="/vendor/leaflet/leaflet.js" defer></script><script src="/route-map.js?v=5" defer></script>
+  <script src="/api.js" defer></script><script src="/local-store.js?v=11" defer></script><script src="/memory.js" defer></script><script src="/ai-integration.js?v=12" defer></script><script src="/vendor/leaflet/leaflet.js" defer></script><script src="/route-map.js?v=5" defer></script>
 </body></html>

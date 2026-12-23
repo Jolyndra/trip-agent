@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from threading import Lock
+from time import monotonic
 
 from . import domain, tools
 from .gateway import GatewayError, BadAnswer
@@ -189,6 +190,8 @@ class Supervisor:
             result,
             model=self.model.model,
             calls=self.model.calls,
+            elapsed_s=round(monotonic() - self.started, 3),
+            usage=self.model.usage if isinstance(getattr(self.model, "usage", None), dict) else {},
             trace=self.trace,
             weather=state["weather"],
             weather_guide=state["weather_guide"],
@@ -196,6 +199,7 @@ class Supervisor:
         )
 
     def run(self, data, revise=False):
+        self.started = monotonic()
         trip_data = data.get("trip") if revise else data
         trip = domain.read_trip(trip_data, existing=revise)
         state = {"trip": trip}

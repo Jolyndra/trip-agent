@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -24,9 +25,37 @@ from trip.weather import guidance
 
 PLANNING = {"/api/trips/generate", "/api/trips/revise", "/api/demo/generate", "/api/demo/revise"}
 MEMORY = {"/api/memory/" + op for op in ("profile", "update", "learn", "confirm", "clear", "undo")}
-SLOTS = threading.BoundedSemaphore(2)
+MAX_BODY = 200_000
+LIMITS = {"generate": 8, "revise": 12, "map": 30, "weather": 30, "demo": 30}
+MODEL_SLOTS = threading.BoundedSemaphore(2)
+AUX_SLOTS = threading.BoundedSemaphore(4)
 LOCK = threading.Lock()
-RECENT = deque()
+RECENT = {}
+
+
+def reserve(path, client):
+    """Separate the planner from cheap UI calls and expire unused client buckets."""
+    category = {
+        "/api/trips/generate": "generate", "/api/trips/revise": "revise",
+        "/api/map/day": "map", "/api/weather/forecast": "weather",
+    }.get(path, "demo")
+    slot = MODEL_SLOTS if category in ("generate", "revise") else AUX_SLOTS
+    with LOCK:
+        now = time.monotonic()
+        for key, history in list(RECENT.items()):
+            while history and history[0] <= now - 60:
+                history.popleft()
+            if not history:
+                del RECENT[key]
+        bucket = (client, category)
+        if len(RECENT.get(bucket, ())) >= LIMITS[category] or (
+            bucket not in RECENT and len(RECENT) >= 512
+        ):
+            return None, 429
+        if not slot.acquire(blocking=False):
+            return None, 503
+        RECENT.setdefault(bucket, deque()).append(now)
+    return slot, 200
 
 
 def gateway():
@@ -120,7 +149,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error": "请发送 JSON"})
         size = self.headers.get("Content-Length", "")
-        if not size.isdigit() or len(size) > 7 or not 0 < int(size) <= 200_000:
+        if not size.isdigit() or len(size) > 7 or not 0 < int(size) <= MAX_BODY:
             return self.reply(413, {"error": "请求过大或为空"})
         try:
             data = json.loads(self.rfile.read(int(size)))
@@ -128,24 +157,22 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return self.reply(400, {"error": "无法读取请求内容"})
-        heavy = self.path in PLANNING or self.path == "/api/map/day"
-        if heavy:
-            with LOCK:
-                now = time.monotonic()
-                while RECENT and RECENT[0] < now - 60:
-                    RECENT.popleft()
-                if len(RECENT) >= 15:
-                    return self.reply(429, {"error": "请求过于频繁，请稍后再试"})
-                if not SLOTS.acquire(blocking=False):
-                    return self.reply(503, {"error": "正在处理其他行程，请稍后重试"})
-                RECENT.append(now)
+        slot = None
+        if self.path not in MEMORY:
+            client = self.headers.get("X-Trip-Client", "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", client):
+                client = self.client_address[0]
+            slot, code = reserve(self.path, client)
+            if slot is None:
+                message = "请求过于频繁，请稍后再试" if code == 429 else "正在处理其他行程，请稍后重试"
+                return self.reply(code, {"error": message})
         try:
             self.process(data)
         except (BrokenPipeError, ConnectionError):
             pass
         finally:
-            if heavy:
-                SLOTS.release()
+            if slot:
+                slot.release()
 
     def process(self, data):
         stream = self.path in PLANNING and "application/x-ndjson" in self.headers.get("Accept", "")
