@@ -4,6 +4,11 @@ const assert = require('node:assert/strict');
 const {parseWish, shiftDate} = require('../web/wish.js');
 const parse = text => parseWish(text, '2026-12-23');
 
+test('spending target can precede the budget label', () => {
+  assert.equal(parse('上海去杭州三天，2人，10万预算').budget,100000);
+  assert.equal(parse('到东京玩三天，8千的总预算').budget,8000);
+});
+
 test('dates in a sentence are not mistaken for duration or budget', () => {
   const input = '上海→成都，2026-12-29到2026-12-31，2人，人均2,500，喜欢美食和摄影';
   const wish = parse(input);

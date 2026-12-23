@@ -41,7 +41,7 @@ PLAN = """以请求、日期限制、已知闭馆清单和天气为准，专业�
 活动与用餐之间不得重叠或跨午夜。所有时间均为24小时 HH:MM。预留通勤时间，首尾日给出估计抵离时段，不编造班次。
 费用为全员人民币整数。交通、餐饮、住宿、活动分开计价，合计不得超预算。去返程各计单程，往返报价须拆分，
 不能在两段中各填往返总价。transport_cost 仅为当日市内车费，绝对不能重复计入 travel_legs 的机票或车票。
-budget_guide 是全员各项建议额度，优先满足用户要求，可在项目间调配，不能当作报价。修改日合计上限见 available_for_allowed_days。
+budget_guide 是全员各项建议额度，目标约预算85%，合理区间70%至100%。优先满足节省、时间与硬约束，不为凑数抬价。可在项目间调配，不能当作报价。修改日合计上限见 available_for_allowed_days。
 有 fares 时按对应去程或返程的 total 填全员单程费用。reference 仅为票价参考，不能据此指定班次。不要捏造车次、店名、菜单或酒店库存。
 活动与餐饮间至少预留15分钟，异地接驳另留时间。餐饮写就餐片区与菜系，酒店写清区域。出发前、返程途中、酒店含早要在 place 明示。
 核对所有明细之和后输出。摘要只写路线与调整内容，不写金额。
@@ -171,6 +171,9 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
             state["sparse_policy"],
             provider=self.city,
         )
+        if self.catalog["places"] and self.catalog["places"][0]["id"].startswith("osm:"):
+            # AMap city search and GCJ-02 coordinates cannot bind these WGS84 candidates.
+            self.city.key = ""
         self.excluded = set()
         if revise:
             if not self.catalog["places"]:
@@ -284,7 +287,7 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
             state["timing_only"] = constraints.time_revision(state) and self.model.model != "demo"
         try:
             return WORKFLOW.invoke(
-                state, context=self, config={"max_concurrency": 4, "recursion_limit": 26}
+                state, context=self, config={"max_concurrency": 4, "recursion_limit": 36}
             )["result"]
         except BadAnswer as exc:
             raise GatewayError("模型输出异常，请重试：" + str(exc)) from None

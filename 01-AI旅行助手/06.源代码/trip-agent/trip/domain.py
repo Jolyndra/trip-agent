@@ -10,6 +10,11 @@ from . import venues
 
 SHANGHAI = timezone(timedelta(hours=8))
 MEAL_MINUTES = 60
+MEAL_WINDOWS = {"早餐": (360, 630), "午餐": (630, 930), "晚餐": (1020, 1320)}
+GENERIC_PLACE = re.compile(
+    r"(?:城市中心|市中心|城市特色|城市|当地|本地|商业|特色)"
+    r"(?:公园|街区|步行街|广场|博物馆|景区|景点|商圈|街道)?"
+)
 CHANGE_FIELDS = {
     "title": "每日标题",
     "activities": "景点与活动",
@@ -166,7 +171,66 @@ def clock(value):
     return int(value[:2]) * 60 + int(value[-2:])
 
 
-def clean_day(raw, n, count):
+def check_place_quality(days, changed):
+    """Reject standalone placeholders, not real names such as 清河坊历史文化特色街区."""
+    seen = {}
+    for day in days:
+        n = day["day"]
+        for item in day["activities"]:
+            if item.get("kind") == "free_time":
+                continue
+            name = re.sub(r"\s+", "", item["place"]).casefold()
+            if n in changed and GENERIC_PLACE.fullmatch(name):
+                raise ValueError(f"第{n}天的{item['place']}是泛化占位，请换成有来源的具体景点")
+            previous = seen.get(name)
+            if previous and previous != n and (n in changed or previous in changed):
+                raise ValueError(f"跨日期重复景点：{item['place']}（第{previous}天和第{n}天）")
+            seen[name] = n
+
+
+def fixed_meal(meal_type, wishes):
+    aliases = {"早餐": r"早饭|早点", "午餐": r"午饭|中饭|中餐", "晚餐": r"晚饭"}
+    for part in re.split(r"[。；，,！]", wishes):
+        if re.search(r"\d{1,2}[:：点时]", part) and (
+            meal_type in part or re.search(aliases.get(meal_type, r"吃饭") + "|吃饭|用餐", part)
+        ):
+            return True
+    return False
+
+
+def repair_meal_conflicts(day, activities, meals, adjustments, wishes=""):
+    """Only a fresh draft is repairable. Never move a fixed meal or a saved itinerary."""
+    occupied = [(clock(a["time"]), clock(a["time"]) + a["duration_minutes"]) for a in activities]
+
+    def fits(start):
+        return start + MEAL_MINUTES <= 1440 and all(
+            start >= end or start + MEAL_MINUTES <= begin for begin, end in occupied
+        )
+
+    for meal in sorted(meals, key=lambda m: (not fixed_meal(m["meal_type"], wishes), m["time"])):
+        start = clock(meal["time"])
+        if not fits(start) and not fixed_meal(meal["meal_type"], wishes):
+            low, high = MEAL_WINDOWS.get(meal["meal_type"], (360, 1320))
+            options = [t for t in range(low, high + 1, 5) if fits(t)]
+            if not options:
+                raise ValueError(
+                    f"第{day}天{meal['meal_type']}时间冲突，需在正常用餐时段留出60分钟"
+                )
+            start = min(options, key=lambda t: (abs(t - start), t))
+            replacement = f"{start // 60:02d}:{start % 60:02d}"
+            adjustments.append(
+                {
+                    "day": day,
+                    "meal_type": meal["meal_type"],
+                    "from": meal["time"],
+                    "to": replacement,
+                }
+            )
+            meal["time"] = replacement
+        occupied.append((start, start + MEAL_MINUTES))
+
+
+def clean_day(raw, n, count, *, adjustments=None, wishes=""):
     if not isinstance(raw, dict):
         raise ValueError("每日行程格式错误")
     number(raw.get("day"), n, n, "日期编号")
@@ -223,6 +287,8 @@ def clean_day(raw, n, count):
         )
     if len({m["meal_type"] for m in meals}) != len(meals):
         raise ValueError(label + "餐别重复")
+    if adjustments is not None:
+        repair_meal_conflicts(n, activities, meals, adjustments, wishes)
     previous_end = 0
     for meal in sorted(meals, key=lambda m: m["time"]):
         at = clock(meal["time"])
@@ -498,7 +564,7 @@ def restore_generation(patch, original, count):
     return dict(days=days, summary=patch.get("summary") or original.get("summary"))
 
 
-def prepare_days(draft, state, catalog=None):
+def prepare_days(draft, state, catalog=None, *, adjustments=None):
     trip = state["trip"]
     count = trip["duration"]
     old = state.get("current_days")
@@ -506,7 +572,8 @@ def prepare_days(draft, state, catalog=None):
 
     def clean(item, n):
         raw = facts.normalize_free_day(item, catalog) if catalog else item
-        return clean_day(raw, n, count)
+        wishes = limits.get("instruction", "") + "。" + trip.get("custom_requirements", "")
+        return clean_day(raw, n, count, adjustments=adjustments, wishes=wishes)
 
     if old:
         days = old.copy()
@@ -528,6 +595,7 @@ def prepare_days(draft, state, catalog=None):
     check_travel_legs(days, trip["origin"], trip["destination"], count)
     seen = {n for n in seen if not old or days[n - 1] != old[n - 1]}
     references = venues.screen(days, trip, seen)
+    check_place_quality(days, seen)
     warnings = []
     if catalog is not None:
         warnings = facts.ground(

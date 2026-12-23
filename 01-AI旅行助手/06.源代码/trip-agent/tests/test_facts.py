@@ -2,9 +2,10 @@ import copy
 import unittest
 from unittest.mock import patch
 
+from test_copilot import Proposals, complete_day, generate_payload
+
 import facts
 import server
-from test_copilot import Proposals, complete_day, generate_payload
 from trip import domain, tools
 from trip.agents import Supervisor
 from trip.demo import Demo, sample
@@ -49,7 +50,8 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn("不代表当地只有", str(error.exception))
         ask.assert_not_called()
 
-    def test_no_candidates_is_not_fixed_by_relaxing(self):
+    @patch("facts.world.places_for", return_value=([], "无开放数据", None))
+    def test_no_candidates_is_not_fixed_by_relaxing(self, world_lookup):
         with self.assertRaises(facts.CoverageError) as error:
             facts.context("未收录的测试县", 10, "relaxed")
         self.assertFalse(error.exception.details["can_relax"])

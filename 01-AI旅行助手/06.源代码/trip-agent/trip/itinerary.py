@@ -469,18 +469,7 @@ class Itinerary:
             meters, minutes = leg
             gap = domain.clock(b["time"]) - end_time(a)
             # Move a flexible meal only within the available window, never a locked date.
-            fixed = (
-                any(
-                    re.search(r"\d{1,2}[:：点时]", clause)
-                    and (
-                        b.get("meal_type") in clause
-                        or re.search("吃饭|午饭|早饭|晚饭|用餐", clause)
-                    )
-                    for clause in re.split(r"[。；，,！]", self.wishes)
-                )
-                if "meal_type" in b
-                else False
-            )
+            fixed = "meal_type" in b and domain.fixed_meal(b["meal_type"], self.wishes)
             if gap < minutes and "meal_type" in b and not self.timing and not fixed:
                 shift = math.ceil((minutes - gap) / 5) * 5
                 nxt = ordered[i + 2][0] if i + 2 < len(ordered) else None

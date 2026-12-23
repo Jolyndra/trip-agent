@@ -10,8 +10,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import server
 import facts
+import server
 from trip.demo import Demo, sample
 
 
@@ -166,7 +166,8 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw)["evidence"]["activities"], trip["evidence"]["activities"])
 
-    def test_no_source_is_not_silently_replaced_and_invalid_policy_is_rejected(self):
+    @patch("facts.world.places_for", return_value=([], "无开放数据", None))
+    def test_no_source_is_not_silently_replaced_and_invalid_policy_is_rejected(self, world_lookup):
         for policy in ("strict", "relaxed"):
             status, raw = self.call(
                 "POST", "/api/trips/example", {"destination": "测试城市", "sparse_policy": policy}

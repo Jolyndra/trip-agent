@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request
 
 import facts
+import world
 
 from . import places as geo
 from .domain import parse_date, rows, text, today
@@ -62,19 +63,26 @@ def weather(trip):
         timestamp, days = _CACHE.get(city, (0, None))
     if days is None or time.monotonic() - timestamp > 1800:
         try:
-            hits = get(
-                "https://geocoding-api.open-meteo.com/v1/search",
-                name=city,
-                count=1,
-                language="zh",
-                format="json",
-            ).get("results")
-            if not hits:
-                return dict(result, status="location_not_found")
+            geo = world.cached_geo(city)
+            if not geo and city in world.CITY_ALIASES:
+                geo = world.geocode(city)
+            if geo:
+                lat, lon = geo["lat"], geo["lon"]
+            else:
+                hits = get(
+                    "https://geocoding-api.open-meteo.com/v1/search",
+                    name=world.CITY_ALIASES.get(city, city),
+                    count=1,
+                    language="zh",
+                    format="json",
+                ).get("results")
+                if not hits:
+                    return dict(result, status="location_not_found")
+                lat, lon = hits[0]["latitude"], hits[0]["longitude"]
             data = get(
                 "https://api.open-meteo.com/v1/forecast",
-                latitude=hits[0]["latitude"],
-                longitude=hits[0]["longitude"],
+                latitude=lat,
+                longitude=lon,
                 timezone="auto",
                 forecast_days=16,
                 daily=",".join(DAILY.values()),
@@ -400,9 +408,10 @@ def route(data):
     return day_route(data)
 
 
-def manual_route(data):
+def manual_route(data, ctx=None):
     city = text(data.get("destination"), 40, "目的地")
-    ctx = facts.context(city)
+    ctx = ctx or facts.context(city)
+    world_points = any(p["id"].startswith("osm:") for p in ctx["places"])
     places, coords = [], []
     for item in rows(data.get("activities"), 1, 6, "活动"):
         name = text(item.get("place"), 90, "地点")
@@ -415,7 +424,7 @@ def manual_route(data):
         coords.append(place["coordinates"])
     if not places:
         raise ValueError("当天为自由活动，没有可绘制的景点")
-    cache_key = (ctx["city"], tuple(places))
+    cache_key = (ctx["city"], tuple(places), tuple(tuple(c) for c in coords))
     with _LOCK:
         cached = _ROUTES.get(cache_key)
         if cached and cached["expires_at"] > time.time():
@@ -427,7 +436,8 @@ def manual_route(data):
     result = dict(
         points=points,
         path=coords,
-        source="人工参考坐标，尚未经地图服务核验",
+        system="WGS84",
+        source="OpenStreetMap" if world_points else "人工参考坐标，尚未经地图服务核验",
         checked_at=facts.now(),
         expires_at=time.time() + 3600,
         kind="sequence",

@@ -7,7 +7,7 @@
     const items = day.activities.filter(a => a.kind !== 'free_time').map(a => {
       const record = trip.evidence?.activities?.find(p => p.day === day.day && p.name === a.place);
       const id = record?.place_id || a.place_id || '';
-      return {place:a.place, time:a.time, role:'sights', place_id:id.startsWith('amap:') ? id : ''};
+      return {place:a.place, time:a.time, role:'sights', place_id:/^(amap|osm):/.test(id) ? id : ''};
     });
     if (all) {
       (day.meals || []).filter(m => m.poi?.id && m.place === m.poi.name).forEach(m => {
@@ -92,7 +92,8 @@
         maxZoom:18,
         attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors'
       }).on('tileload', () => tiles++).on('load', () => { if (!tiles) noTiles(); }).addTo(map);
-      map.fitBounds(bounds,{padding:[32,32],maxZoom:15});
+      if (route.kind === 'walking' && route.path?.length) bounds.extend(L.latLngBounds(route.path));
+      map.fitBounds(bounds,{padding:[32,32], maxZoom:coords.length > 1 ? 17 : 15});
     }
     const segments = route.segments || [{kind:route.kind,path:route.path}];
     segments.forEach(s => {
@@ -147,7 +148,7 @@
     const distance = route.kind === 'walking' ? ` · 步行约 ${route.distance_km} 公里、${route.duration_min} 分钟` : '';
     const summary = route.points.length === 1 ? '单个地点，无需连线' :
       route.kind === 'walking' ? '沿实际步行道路绘制' : '实线为步行道路，虚线只表示顺序';
-    status.textContent = `${route.points.length} 个地点${distance} · ${summary} · ${amap ? '高德地图' : '人工坐标 / OSRM'}`;
+    status.textContent = `${route.points.length} 个地点${distance} · ${summary} · ${amap ? '高德地图' : route.source === 'OpenStreetMap' ? 'OpenStreetMap / OSRM' : '人工坐标 / OSRM'}`;
     if (route.skipped?.length) status.textContent += `。未能定位并已跳过 ${route.skipped.join('、')}`;
     requestAnimationFrame(() => { if (active === map) map.invalidateSize(); });
   }

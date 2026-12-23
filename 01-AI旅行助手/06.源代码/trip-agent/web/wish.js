@@ -117,6 +117,7 @@ function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {time
   const unit = {'万':10000,'w':10000,'W':10000,'千':1000,'k':1000,'K':1000,'百':100};
   const amount = working.replace(/(\d)[,，](?=\d{3}(?:\D|$))/g,'$1');
   const match = amount.match(/(?:总预算|预算|总花费|花费|费用|人均)[^\d，,。；;]{0,6}?(\d+(?:\.\d+)?|[零一二两三四五六七八九十]+)\s*(万|千|百|[wWkK])?/)
+    || amount.match(/(\d+(?:\.\d+)?)\s*(万|千|百|[wWkK])?\s*(?:元|块)?\s*(?:的)?\s*(?:总)?(?:预算|花费|费用)/)
     || amount.match(/(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?\s*(?:元|块)(?:钱)?/);
   if (!match && /预算|总花费/.test(text)) return {error:'请把预算写成明确的金额，例如“预算5000”。'};
   let budget = 5000;

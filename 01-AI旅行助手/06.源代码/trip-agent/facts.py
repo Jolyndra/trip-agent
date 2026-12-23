@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import world
 from trip import places as geo
 
 DATA = json.loads(
@@ -100,7 +101,7 @@ def amap_places(city, provider):
     return found, "已查询高德市内地点记录，票价、营业和库存仍需独立核验。"
 
 
-def context(city, days=None, policy="strict", *, provider=None):
+def context(city, days=None, policy="strict", *, provider=None, allow_world=True):
     city = city.strip().removesuffix("市")
     if policy not in ("strict", "relaxed"):
         raise ValueError("行程节奏选项无效")
@@ -121,11 +122,15 @@ def context(city, days=None, policy="strict", *, provider=None):
             places.append(place)
             names.add(name)
             ids.add(place["id"])
+    overview = None
+    if not places and allow_world:
+        # OSM and AMap have different coordinate systems. Choose a single city source.
+        places, note, overview = world.places_for(city)
     if days is not None and (
         not places or (days > math.ceil(len(places) / 2) and policy != "relaxed")
     ):
         raise CoverageError(city, len(places), days)
-    return {"city": city, "places": places, "note": note, "policy": policy}
+    return {"city": city, "places": places, "note": note, "policy": policy, "overview": overview}
 
 
 def prompt(ctx, excluded=()):
@@ -321,6 +326,7 @@ def evidence(days, ctx, party, total):
                 )
                 continue
             ticket = ticket_for(ctx, p)
+            links = world.links_for(p, ctx["city"])
             matching = bool(
                 ticket
                 and ticket["status"] == "official_current"
@@ -339,7 +345,15 @@ def evidence(days, ctx, party, total):
                     "source_label": p["source_label"],
                     "checked_at": p["checked_at"],
                     "opening": p.get("opening", "营业情况待核实"),
-                    "coordinate_status": "已匹配高德地图坐标"
+                    "links": links,
+                    "primary_url": links[0]["url"] if links else p["source"],
+                    "summary": p.get("summary", ""),
+                    "category": p.get("category", ""),
+                    "address": p.get("address", ""),
+                    "fee_note": p.get("fee_note", ""),
+                    "coordinate_status": "OpenStreetMap 地点坐标，位置供参考"
+                    if p["id"].startswith("osm:")
+                    else "已匹配高德地图坐标"
                     if p.get("amap")
                     else "人工参考坐标，待地图服务核验"
                     if p.get("coordinates")
@@ -352,6 +366,7 @@ def evidence(days, ctx, party, total):
             )
     return {
         "version": 1,
+        "overview": ctx.get("overview"),
         "checked_at": now(),
         "activities": records,
         "coverage_note": ctx["note"],

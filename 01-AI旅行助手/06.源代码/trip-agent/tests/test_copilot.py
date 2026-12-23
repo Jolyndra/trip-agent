@@ -125,6 +125,76 @@ class CopilotValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "住宿"):
             domain.clean_day(incomplete, 1, 2)
 
+    def test_conflicting_meal_is_moved_when_repair_enabled(self):
+        item = complete_day(1)
+        item["activities"][0]["duration_minutes"] = 240
+        adjustments = []
+        cleaned = domain.clean_day(item, 1, 2, adjustments=adjustments)
+        self.assertEqual(
+            adjustments, [{"day": 1, "meal_type": "午餐", "from": "12:00", "to": "14:30"}]
+        )
+        self.assertEqual(cleaned["meals"][0]["time"], "14:30")
+        self.assertEqual(cleaned["activities"][0]["duration_minutes"], 240)
+        self.assertEqual(item["meals"][0]["time"], "12:00")
+        with self.assertRaisesRegex(ValueError, "时间冲突"):
+            domain.clean_day(item, 1, 2)
+        with self.assertRaisesRegex(ValueError, "时间冲突"):
+            domain.clean_day(item, 1, 2, adjustments=[], wishes="午餐12:00")
+        proposal = {"days": [item, complete_day(2, last=True)], "summary": "用餐微调"}
+        result = Proposals(proposal).run(generate_payload())
+        warning = next(x for x in result["checks"]["items"] if x["id"] == "meal_repair")
+        self.assertEqual(warning["status"], "warning")
+        self.assertIn("12:00 → 14:30", warning["detail"])
+
+    def test_generic_placeholder_places_are_rejected(self):
+        for place in (
+            "城市中心公园",
+            "市中心街区",
+            "城市特色街区",
+            "城市公园",
+            "当地博物馆",
+            "商业步行街",
+        ):
+            item = complete_day(1)
+            item["activities"][0]["place"] = place
+            cleaned = domain.clean_day(item, 1, 2)
+            with self.assertRaisesRegex(ValueError, "泛化占位"):
+                domain.check_place_quality([cleaned], {1})
+        item["activities"][0]["place"] = "清河坊历史文化特色街区"
+        domain.check_place_quality([item], {1})
+
+    def test_repeated_place_on_different_days_is_rejected(self):
+        first = domain.clean_day(complete_day(1), 1, 2)
+        second = domain.clean_day(complete_day(2, last=True), 2, 2)
+        second["activities"][0]["place"] = "地点1A"
+        with self.assertRaisesRegex(ValueError, "重复"):
+            domain.check_place_quality([first, second], {2})
+
+    def test_budget_below_target_retried_then_marked_warning(self):
+        payload = dict(generate_payload(), budget=1000, custom_requirements="希望用足预算")
+        draft = {"days": [complete_day(1), complete_day(2, last=True)], "summary": "轻松游"}
+        model = Proposals(draft, draft, draft)
+        result = model.run(payload)
+        self.assertEqual(len(model.received), 3)
+        items = {item["id"]: item for item in result["checks"]["items"]}
+        self.assertEqual(items["budget_target"]["status"], "warning")
+        self.assertIn("60.0%", items["budget_target"]["detail"])
+        self.assertEqual(result["checks"]["estimated_cost"], 600)
+        saver = Proposals(draft)
+        saver.run(dict(payload, custom_requirements="尽量省钱，不用花满预算"))
+        self.assertEqual(len(saver.received), 1)
+
+    def test_budget_within_target_band_passes_without_extra_retry(self):
+        payload = dict(generate_payload(), budget=800, custom_requirements="充分利用预算")
+        model = Proposals(
+            {"days": [complete_day(1), complete_day(2, last=True)], "summary": "轻松游"}
+        )
+        result = model.run(payload)
+        self.assertEqual(len(model.received), 1)
+        items = {item["id"]: item for item in result["checks"]["items"]}
+        self.assertEqual(items["budget_target"]["status"], "passed")
+        self.assertIn("75.0%", items["budget_target"]["detail"])
+
     def test_meal_overlaps_activity_is_rejected(self):
         item = complete_day(1)
         item["meals"][0]["time"] = "09:30"

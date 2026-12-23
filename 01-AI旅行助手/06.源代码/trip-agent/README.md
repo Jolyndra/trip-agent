@@ -11,6 +11,7 @@
 | trip/constraints.py | 单日时间调整、必留地点、分项预算建议、活动空档和偏好提醒 |
 | facts.py、catalog/places.json | 目的地覆盖、来源和别名、留白确认、全员票价与估算明细 |
 | web/facts-ui.js、facts-ui.css | 两个页面共享的来源展示、刷新、留白确认和 Markdown 导出 |
+| world.py | 无高德和人工候选时从 Photon、Overpass 和 DBpedia 获取全球地点、坐标与简介 |
 | trip/venues.py | 有日期范围的闭馆公告、可选的高德营业时间参考 |
 | trip/memory/ | MemoryManager 组织读取与提交，profile.py 提取和筛选偏好，store.py 管理 SQLite 事务 |
 | web/memory.js | 匿名画像、记忆开关、查看与编辑、修改确认与撤销 |
@@ -52,7 +53,7 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ## 地点与票价
 
-生成前按目的地检查候选覆盖。当前人工清单含成都 12 处和高密 4 处。在线规划可通过高德 Web 服务补充同城候选，地点记录不代表有票，`business.cost` 不作为票价。无模型的本地样例只用人工清单。`web/demo-sample.json` 保留为旧版展示及回归输入。
+生成前按目的地检查候选覆盖。当前人工清单含成都 12 处和高密 4 处。在线规划可通过高德 Web 服务补充同城候选，地点记录不代表有票，`business.cost` 不作为票价。人工和高德均无候选时，使用 Photon 定位，Overpass 查询周边 OSM 地点，必要时退回 Photon 周边检索。无模型样例优先使用人工清单，其他城市可联网获取开放地点。小红书仅提供搜索链接。`web/demo-sample.json` 保留为旧版展示及回归输入。
 
 - 默认 `sparse_policy` 为 `strict`。天数大于候选数除以二向上取整时，返回 HTTP 409 和 `code=planning_coverage`，包括 candidate_count、recommended_days、can_relax。即使客户端请求逐行进度，也先执行这项检查。
 - 仅当 can_relax 为真并经用户确认，重发带 `"sparse_policy":"relaxed"` 的请求。没有景点的日期归并为一项零费用自由活动，保留餐食、住宿和必要交通。无候选仍会中止。
@@ -84,13 +85,15 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ## 结果校验
 
+新增核对项 `budget_target` 展示分项合计和预算使用比例。低于参考区间 70% 时标为 warning，普通行程不因此重试。行程明确希望充分利用预算时建议约 85%，不虚构价格。系统在正常餐段内移动了未固定的用餐时间时，会用 `meal_repair` 列出前后时刻。
+
 生成与修改在服务端检查活动和每餐 60 分钟的占用时段、跨午夜、往返日期与方向、正数总价及预算上限。支持带城市前缀的车站或机场名。返回 `checks.items` 的每个核对项包含 id、label、status、detail。票价、房源与开放情况仍需确认。摘要金额以明细为准。
 
 修改接受“第一天别动”“其他天不变”“总费用不增加”“住宿不变”等限制。返回 `changes` 逐日列出实际修改的字段，预览用这些字段对照原计划，应用后可以撤销。手动编辑后清除原核对结论。浏览器使用 `X-Trip-Client` 区分限流来源，和跨会话画像标识相互独立。
 
 ## 工作流与天气
 
-健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、景点票价核对、城际票价、天气与专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。草案生成后再处理商户与交通。规则校验、天气复核、场馆核对、模型审查共用一次返工机会。图不持久化原始对话。
+健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、景点票价核对、城际票价、天气与专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。草案生成后再处理商户与交通。规则、天气、场馆及模型审查通常共用一次返工机会。新建时明确写「用足预算」可扩展到最多三份草案，仍受整轮请求上限约束。图不持久化原始对话。
 
 请求成功时会返回 `elapsed_s`、`calls`、`usage`、`amap_usage` 和 `fare_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行、地理编码、跨城和缓存命中次数。`fare_usage.requests` 记录额外供应商请求次数。服务端不根据 token 猜测账单。
 

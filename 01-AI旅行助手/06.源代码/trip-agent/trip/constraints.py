@@ -178,14 +178,43 @@ def full_board(trip, revision):
     return False
 
 
+def spend_target_requested(state):
+    """Only a stated goal to use the budget can trigger retries for underspending."""
+    if "revision" in state:
+        return False
+    request = state["trip"].get("custom_requirements", "")
+    return bool(
+        re.search(r"用足预算|用满预算|充分利用预算|花满预算|按消费目标|预算尽量用完", request)
+    ) and not re.search(r"不必|不要|不用|无需|尽量省|节省|省钱", request)
+
+
+def budget_check(trip, days, total):
+    budget = trip["budget"]
+    low = max(1, round(budget * 0.7))
+    parts = {"活动": 0, "餐饮": 0, "住宿": 0, "交通": 0}
+    for d in days:
+        parts["活动"] += sum(a["cost"] for a in d["activities"])
+        parts["餐饮"] += sum(m["cost"] for m in d["meals"])
+        parts["住宿"] += (d.get("lodging") or {}).get("cost", 0)
+        parts["交通"] += d["transport_cost"] + sum(leg["cost"] for leg in d["travel_legs"])
+    assert sum(parts.values()) == total
+    detail = "、".join(f"{label} ¥{v}" for label, v in parts.items())
+    return dict(
+        id="budget_target",
+        label=f"预算使用 {total / budget:.1%}",
+        status="passed" if total >= low else "warning",
+        detail=f"全员估算 ¥{total}，占预算 {total / budget:.1%}。参考区间 ¥{low}–{budget}，建议目标约 ¥{round(budget * 0.85)}。{detail}。",
+    )
+
+
 def budget_guide(trip):
-    """Flexible spending envelopes, never quotes. Leave 5% unallocated for changes."""
+    """Distribute an 85% target across the actual travel days, nights and legs."""
     days = trip["duration"]
     cross_city = trip["origin"] != trip["destination"]
     nights = days - 1
     # Weights scale with the number of travel legs, nights, and days respectively.
     units = (32 if cross_city else 0) + 8 * nights + (4 + 2 + 1) * days
-    share = trip["budget"] * 0.95 / units
+    share = trip["budget"] * 0.85 / units
     return {
         "ticket_per_direction": int(16 * share) if cross_city else 0,
         "lodging_per_night": int(8 * share) if nights else 0,

@@ -125,7 +125,7 @@ def _amap_map(city, ctx, stops):
 
 def route(data):
     destination = text(data.get("destination"), 40, "目的地").removesuffix("市")
-    manual = facts.context(destination)
+    manual = facts.context(destination, allow_world=False)
     manual_ids = {p["id"] for p in manual["places"]}
     stops = []
     for item in rows(data.get("activities"), 1, 10, "路线地点"):
@@ -143,18 +143,26 @@ def route(data):
         stops.append((name, role, identifier.removeprefix("amap:")))
     if not stops:
         raise ValueError("当天为自由活动，没有可绘制的景点")
-    if len(stops) <= 6 and all(role == "sights" for _, role, _ in stops):
-        try:
-            if all(facts.resolve(manual, name).get("coordinates") for name, _, _ in stops):
-                return manual_route(
-                    dict(
-                        destination=destination,
-                        activities=[{"place": name} for name, _, _ in stops],
-                    )
-                )
-        except ValueError:
-            pass
     city = CityTools(destination, lambda *_: None, enabled=data.get("demo") is not True)
+    osm = any(ident.startswith("osm:") for _, _, ident in stops)
+    if len(stops) <= 6 and all(role == "sights" for _, role, _ in stops):
+        if osm or (not manual["places"] and not city.key):
+            manual = facts.context(destination)
+        try:
+            matches = [facts.resolve(manual, name) for name, _, _ in stops]
+        except ValueError:
+            matches = []
+        if osm and (
+            not matches or any(p["id"] != stop[2] for p, stop in zip(matches, stops) if stop[2])
+        ):
+            raise ValueError("OpenStreetMap 地点已变化，请刷新来源再核对地图")
+        if matches and all(p.get("coordinates") for p in matches):
+            return manual_route(
+                dict(destination=destination, activities=[{"place": name} for name, _, _ in stops]),
+                manual,
+            )
+    if osm:
+        raise ValueError("不同坐标系不能混合绘制，请切换为只看景点")
     if not city.key:
         raise ValueError(
             "这些地点缺少人工参考坐标。在线行程请配置高德 Web 服务或打开单个地点搜索。"
@@ -165,7 +173,7 @@ def route(data):
         if cached and cached["expires_at"] > time.time():
             return cached
     city.reserve_details(3)
-    ctx = facts.context(destination, provider=city)
+    ctx = facts.context(destination, provider=city, allow_world=False)
     result = _amap_map(city, ctx, stops)
     with _LOCK:
         if len(_ROUTES) >= 64:

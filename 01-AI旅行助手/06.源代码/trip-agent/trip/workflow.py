@@ -27,6 +27,7 @@ class PlanningState(ResearchResult, total=False):
     fares: dict
     prepared: tuple
     walk_notes: list[str]
+    meal_adjustments: list[dict]
     current_days: list
     previous_total: int
     revision: dict
@@ -244,9 +245,24 @@ def resolve_stops(state: PlanningState, runtime: Runtime):
     team = runtime.context
     try:
         team.catalog["tickets"] = state["tickets"]
-        prepared = domain.prepare_days(state["draft"], state, team.catalog)
+        adjustments = []
+        prepared = domain.prepare_days(
+            state["draft"],
+            state,
+            team.catalog,
+            adjustments=None if state.get("timing_only") else adjustments,
+        )
+        before = {(d["day"], m["meal_type"]): m["time"] for d in prepared[0] for m in d["meals"]}
+        for a in adjustments:
+            before[a["day"], a["meal_type"]] = a["from"]
         notes = itinerary.Itinerary(team, state, prepared[0], prepared[1]).apply()
-        return {"prepared": prepared, "walk_notes": notes}
+        changes = [
+            {"day": d["day"], "meal_type": m["meal_type"], "from": old, "to": m["time"]}
+            for d in prepared[0]
+            for m in d["meals"]
+            if (old := before[d["day"], m["meal_type"]]) != m["time"]
+        ]
+        return {"prepared": prepared, "walk_notes": notes, "meal_adjustments": changes}
     except ValueError as exc:
         return {"issue": str(exc)[:450]}
 
@@ -276,6 +292,32 @@ def rules(state: PlanningState, runtime: Runtime):
                         )
                     )
         constraints.validate(proposal, state)
+        if state["meal_adjustments"]:
+            edits = "、".join(
+                f"第{m['day']}天{m['meal_type']} {m['from']} → {m['to']}"
+                for m in state["meal_adjustments"]
+            )
+            proposal["checks"]["items"].append(
+                dict(
+                    id="meal_repair",
+                    label="用餐时间已调整",
+                    status="warning",
+                    detail="为避开活动或留出步行时间，已调整" + edits + "。",
+                )
+            )
+        target = constraints.budget_check(
+            state["trip"], proposal["days"], proposal["checks"]["estimated_cost"]
+        )
+        proposal["checks"]["items"].append(target)
+        if (
+            target["status"] == "warning"
+            and constraints.spend_target_requested(state)
+            and state["attempt"] < 3
+        ):
+            return {
+                "issue": target["detail"]
+                + "用户希望用足预算，优先改善体验或房型，避免虚构报价及无关消费。"
+            }
         if team.recall:
             constraints.diet_reminder(proposal, team.recall.hints)
         team.report(
@@ -366,8 +408,9 @@ def audit(state: PlanningState, runtime: Runtime):
 def repair(state: PlanningState, runtime: Runtime):
     issue = constraints.feedback(state["draft"], state, state["issue"])
     runtime.context.report("supervisor", "warning", "需要修正 · " + issue)
-    if state["attempt"] >= 2:
-        raise GatewayError("两次规划均未通过审查：" + issue)
+    maximum = 3 if constraints.spend_target_requested(state) else 2
+    if state["attempt"] >= maximum:
+        raise GatewayError(("三次" if maximum == 3 else "两次") + "规划均未通过审查：" + issue)
     return {"feedback": {"issue": issue, "previous_draft": state["draft"]}}
 
 
