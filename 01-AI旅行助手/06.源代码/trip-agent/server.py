@@ -20,15 +20,30 @@ WEB = Path(__file__).with_name("web")
 KEY_FILE = os.environ.get("TRIP_AGENT_KEY_FILE", "")
 MODEL = os.environ.get("TRIP_AGENT_MODEL", "deepseek-flash")
 API_URL = "https://api.deepseek.com/chat/completions"
-MAX_BODY = 24_000
-MAX_OUTPUT = 12_000
+MAX_BODY = 200_000
+MAX_OUTPUT = 32_000
+MODEL_TIMEOUT = float(os.environ.get("TRIP_AGENT_MODEL_TIMEOUT", "45"))
+MODEL_BUDGET = float(os.environ.get("TRIP_AGENT_MODEL_BUDGET", "90"))
+MODEL_THINKING = os.environ.get("TRIP_AGENT_THINKING", "disabled").strip().lower()
+if MODEL_THINKING not in ("enabled", "disabled"):
+    MODEL_THINKING = "disabled"
+MEAL_MINUTES = 60
 RATE_WINDOW = 60
-RATE_LIMIT = 8
-_calls: dict[str, list[float]] = {}
+RATE_LIMITS = {"generate": 8, "revise": 12, "map": 30, "weather": 30}
+_calls: dict[tuple[str, str], list[float]] = {}
 _lock = threading.Lock()
-_slots = threading.BoundedSemaphore(2)
+_model_slots = threading.BoundedSemaphore(2)
+_aux_slots = threading.BoundedSemaphore(4)
 _map_cache: dict[str, dict] = {}
 _weather_cache: dict[str, tuple[float, dict]] = {}
+
+
+class ModelRetryable(RuntimeError):
+    """A model call or its JSON output failed in a way worth retrying."""
+
+
+class ModelFatal(RuntimeError):
+    """A model configuration or authorization error; retrying will not help."""
 
 
 def coordinate(value: object, minimum: float, maximum: float) -> float:
@@ -59,6 +74,10 @@ def integer(value: object, minimum: int, maximum: int, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
         raise ValueError(f"{name}应为 {minimum}–{maximum}")
     return value
+
+
+def clock_minutes(value: str) -> int:
+    return int(value[:2]) * 60 + int(value[3:])
 
 
 def trip_dates(start_raw: object, end_raw: object, allow_past: bool = False) -> tuple[str, str, int]:
@@ -109,6 +128,9 @@ def clean_day(raw: object, expected: int, complete: bool = False, overnight: boo
         end = int(later["time"][:2]) * 60 + int(later["time"][3:])
         if start + earlier["duration_minutes"] > end:
             raise ValueError(f"第 {day} 天活动时间冲突：{earlier['place']} 与 {later['place']}")
+    for activity in cleaned:
+        if clock_minutes(activity["time"]) + activity["duration_minutes"] > 24 * 60:
+            raise ValueError(f"第 {day} 天活动跨越午夜：{activity['place']}")
     if len({a["place"] for a in cleaned}) != len(cleaned):
         raise ValueError(f"第 {day} 天有重复地点")
     meals = raw.get("meals", [] if not complete else None)
@@ -128,6 +150,20 @@ def clean_day(raw: object, expected: int, complete: bool = False, overnight: boo
             "cost": integer(meal.get("cost"), 0, 20_000, "餐饮费用")})
     if len({m["meal_type"] for m in clean_meals}) != len(clean_meals):
         raise ValueError(f"第 {day} 天有重复餐别")
+    for meal in clean_meals:
+        if clock_minutes(meal["time"]) + MEAL_MINUTES > 24 * 60:
+            raise ValueError(f"第 {day} 天用餐时间过晚，跨越午夜：{meal['meal_type']}")
+    ordered_meals = sorted(clean_meals, key=lambda m: clock_minutes(m["time"]))
+    for earlier, later in zip(ordered_meals, ordered_meals[1:]):
+        if clock_minutes(earlier["time"]) + MEAL_MINUTES > clock_minutes(later["time"]):
+            raise ValueError(f"第 {day} 天用餐时间冲突：{earlier['meal_type']} 与 {later['meal_type']}")
+    for activity in cleaned:
+        activity_start = clock_minutes(activity["time"])
+        activity_end = activity_start + activity["duration_minutes"]
+        for meal in clean_meals:
+            meal_start = clock_minutes(meal["time"])
+            if activity_start < meal_start + MEAL_MINUTES and meal_start < activity_end:
+                raise ValueError(f"第 {day} 天活动「{activity['place']}」与{meal['meal_type']}时间冲突")
     lodging = raw.get("lodging")
     if lodging is not None:
         if not isinstance(lodging, dict):
@@ -168,6 +204,8 @@ def estimated_cost(days: list[dict]) -> int:
 
 def check_budget(days: list[dict], budget: int, maximum: int | None = None) -> dict:
     total = estimated_cost(days)
+    if total <= 0:
+        raise ValueError("全部费用估算为 0，缺少可用的预算估算")
     if total > budget:
         raise ValueError(f"行程总估算 {total} 元超过预算 {budget} 元")
     if maximum is not None and total > maximum:
@@ -176,48 +214,121 @@ def check_budget(days: list[dict], budget: int, maximum: int | None = None) -> d
             "cost_not_increased": maximum is None or total <= maximum}
 
 
+def check_travel_legs(days: list[dict], origin: str, destination: str, duration: int) -> None:
+    """Validate cross-city leg direction, phase placement and required first/last legs."""
+    def same_place(value: str, city: str) -> bool:
+        # Models often return station names such as "上海虹桥站" / "成都东站".
+        normalized_city = re.sub(r"市$", "", city.strip())
+        return normalized_city in value or value in normalized_city
+
+    if origin != destination:
+        if not any(leg["phase"] == "去程" for leg in days[0]["travel_legs"]):
+            raise ValueError("缺少去程交通安排")
+        if not any(leg["phase"] == "返程" for leg in days[-1]["travel_legs"]):
+            raise ValueError("缺少返程交通安排")
+    for n, day in enumerate(days, 1):
+        for leg in day["travel_legs"]:
+            if leg["phase"] == "去程":
+                if n != 1:
+                    raise ValueError(f"第 {n} 天不应安排去程")
+                if not same_place(leg["from"], origin) or not same_place(leg["to"], destination):
+                    raise ValueError(f"去程起终点应为 {origin}→{destination}，不能是 {leg['from']}→{leg['to']}")
+            elif leg["phase"] == "返程":
+                if n != duration:
+                    raise ValueError(f"第 {n} 天不应安排返程")
+                if not same_place(leg["from"], destination) or not same_place(leg["to"], origin):
+                    raise ValueError(f"返程起终点应为 {destination}→{origin}，不能是 {leg['from']}→{leg['to']}")
+            else:
+                raise ValueError(f"第 {n} 天交通阶段应为去程或返程")
+
+
+def build_check_items(days: list[dict], budget: int, estimated: int, *, origin: str, destination: str,
+                      duration: int, complete_plan: bool = True, protected: set[int] | None = None,
+                      changed_days: list[int] | None = None, keep_cost: bool = False,
+                      previous_cost: int | None = None) -> list[dict]:
+    """Human-readable, structured validation results shown before a revision is applied."""
+    items: list[dict] = []
+    if protected is not None:
+        items.append({"id": "scope", "label": "仅修改允许日期，受保护日期不变", "status": "passed",
+            "detail": f"受保护：{'、'.join(f'第 {n} 天' for n in sorted(protected)) or '无'}；"
+                      f"实际变更：{'、'.join(f'第 {n} 天' for n in changed_days or []) or '无'}"})
+    if complete_plan:
+        items.extend([
+            {"id": "structure", "label": "天数与每日食宿、往返交通齐全", "status": "passed",
+             "detail": f"共 {duration} 天；每日 1–3 餐、每晚住宿（返程日除外）、首尾日去返程齐全"},
+            {"id": "timeline", "label": "活动与用餐时间不重叠且不跨午夜", "status": "passed",
+             "detail": f"按活动开始时间 + 时长检查；用餐按 {MEAL_MINUTES} 分钟预留检查"},
+            {"id": "travel_legs", "label": "往返交通方向与日期正确", "status": "passed",
+             "detail": f"去程 {origin}→{destination} 在第 1 天；返程 {destination}→{origin} 在第 {duration} 天"},
+        ])
+    budget_detail = f"估算 ¥{estimated} ≤ 预算 ¥{budget}"
+    if keep_cost and previous_cost is not None:
+        budget_detail += f"；且不高于调整前 ¥{previous_cost}"
+    items.append({"id": "budget", "label": "总费用估算不超过全程预算" + ("且未增加" if keep_cost else ""),
+                  "status": "passed", "detail": budget_detail})
+    items.append({"id": "price_verification", "label": "实时票价、房价与开放时间核验", "status": "unverified",
+                  "detail": "未接入实时票务/酒店/开放时间接口；所有金额和开放信息为规划估算，出行前请自行核对。"})
+    return items
+
+
+def changed_fields(old_day: dict, new_day: dict) -> list[dict]:
+    labels = {"title": "每日标题", "transport_cost": "市内交通费用", "transport_plan": "市内交通安排",
+              "activities": "景点与活动", "meals": "餐饮", "lodging": "住宿", "travel_legs": "往返交通"}
+    return [{"field": field, "label": label} for field, label in labels.items()
+            if old_day.get(field) != new_day.get(field)]
+
+
 SYSTEM = """你是中文旅行行程规划助手。只输出一个有效 JSON 对象，不要 Markdown。
 行程是供规划参考的建议，绝不声称已查询实时票价、房价、车次、开放时间或道路状况。不要编造酒店房源、车次号或航班号；住宿建议可以写区域或常见酒店类型。
 所有 cost 都是人民币全体旅客合计粗略估算，必须包含景点活动、每日餐饮、住宿、市内交通和往返交通，且不能重复计算。
 活动 cost 只含门票或体验，不含餐饮；meals 中单列用餐。住宿安排在每个过夜日，返程日 lodging 为 null。travel_legs 用于跨城去程和返程，若出发地与目的地相同可为空。
-每天安排 1–4 项活动和 1–3 餐，地点尽量真实且相近，活动时间不得重叠。"""
+每天安排 1–4 项活动和 1–3 餐，地点尽量真实且相近。活动之间、活动与用餐之间不得重叠（每餐按 60 分钟预留），活动不得跨越午夜。
+去程和返程的 from/to 必须与用户给定的出发地、目的地一致，且分别只安排在第 1 天和最后一天。"""
 
 
-def deepseek(messages: list[dict]) -> dict:
+def deepseek(messages: list[dict], timeout: float | None = None) -> dict:
     payload = json.dumps({
         "model": MODEL,
         "messages": messages,
         "response_format": {"type": "json_object"},
         "max_tokens": MAX_OUTPUT,
         "stream": False,
+        "thinking": {"type": MODEL_THINKING},
     }, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(API_URL, data=payload, headers={
         "Authorization": f"Bearer {key()}",
         "Content-Type": "application/json",
     })
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
+        with urllib.request.urlopen(request, timeout=timeout or MODEL_TIMEOUT) as response:
             answer = json.load(response)
     except urllib.error.HTTPError as error:
         if error.code in (401, 402, 403):
-            raise RuntimeError("DeepSeek 密钥或账户不可用") from error
+            raise ModelFatal("DeepSeek 密钥或账户不可用") from error
         if error.code == 429:
-            raise RuntimeError("DeepSeek 请求过于频繁，请稍后重试") from error
-        raise RuntimeError(f"DeepSeek 返回 HTTP {error.code}") from error
-    except (urllib.error.URLError, TimeoutError) as error:
-        raise RuntimeError("连接 DeepSeek 超时或失败") from error
+            raise ModelRetryable("DeepSeek 请求过于频繁，请稍后重试") from error
+        if error.code >= 500 or error.code == 408:
+            raise ModelRetryable(f"DeepSeek 返回 HTTP {error.code}，请稍后重试") from error
+        raise ModelFatal(f"DeepSeek 返回 HTTP {error.code}") from error
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise ModelRetryable("连接 DeepSeek 超时或失败，请重试") from error
+    usage = answer.get("usage") or {}
+    if usage:
+        print(f"DeepSeek usage prompt={usage.get('prompt_tokens')} completion={usage.get('completion_tokens')}", flush=True)
     choices = answer.get("choices") or []
-    if not choices or choices[0].get("finish_reason") == "length":
-        raise RuntimeError("DeepSeek 响应不完整，请重试")
+    if not choices:
+        raise ModelRetryable("DeepSeek 响应不完整，请重试")
+    if choices[0].get("finish_reason") == "length":
+        raise ModelRetryable("DeepSeek 响应被截断，请重试")
     content = (choices[0].get("message") or {}).get("content") or ""
     if not content.strip():
-        raise RuntimeError("DeepSeek 返回了空内容，请重试")
+        raise ModelRetryable("DeepSeek 返回了空内容，请重试")
     try:
         result = json.loads(content)
     except json.JSONDecodeError as error:
-        raise RuntimeError("DeepSeek 返回的 JSON 无法解析，请重试") from error
+        raise ModelRetryable("DeepSeek 返回的 JSON 无法解析，请重试") from error
     if not isinstance(result, dict):
-        raise RuntimeError("DeepSeek 返回格式不正确")
+        raise ModelRetryable("DeepSeek 返回格式不正确，请重试")
     return result
 
 
@@ -244,27 +355,39 @@ def generate(data: dict) -> dict:
               f"days 必须恰好有 {duration} 项，day 从 1 连续编号。第1天安排去程，最后1天安排返程；"
               "如果出发城市与目的地相同，往返交通可为空。除最后一天外，每天必须有 lodging；最后一天 lodging 必须为 null。"
               f"所有 cost 和 transport_cost 均为 {party_size} 人合计，且费用总和不得超过 {budget} 元。"
+              "活动与用餐时间不得重叠（每餐至少预留 60 分钟）；活动不得跨越午夜。"
+              f"去程 travel_legs 的 from 必须是「{origin}」、to 必须是「{destination}」，只放在第 1 天；"
+              f"返程 from 必须是「{destination}」、to 必须是「{origin}」，只放在最后一天。"
               "不要提供未经核实的具体酒店房价、车票价或车次，把金额写成规划估算。")
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
+    deadline = time.monotonic() + MODEL_BUDGET
     for attempt in range(2):
-        result = deepseek(messages)
+        remaining = deadline - time.monotonic()
+        if remaining < 2:
+            raise RuntimeError("DeepSeek 生成超时，请稍后重试")
         try:
+            result = deepseek(messages, timeout=max(2.0, min(MODEL_TIMEOUT, remaining)))
             raw_days = result.get("days")
             if not isinstance(raw_days, list) or len(raw_days) != duration:
                 raise ValueError("返回的日期数量与请求不符")
             days = [clean_day(raw, n, complete=True, overnight=n < duration) for n, raw in enumerate(raw_days, 1)]
-            if origin != destination:
-                if not any(leg["phase"] == "去程" for leg in days[0]["travel_legs"]):
-                    raise ValueError("缺少去程交通安排")
-                if not any(leg["phase"] == "返程" for leg in days[-1]["travel_legs"]):
-                    raise ValueError("缺少返程交通安排")
+            check_travel_legs(days, origin, destination, duration)
             checks = check_budget(days, budget)
+            checks["items"] = build_check_items(days, budget, checks["estimated_cost"], origin=origin,
+                destination=destination, duration=duration, complete_plan=True)
             summary = text(result.get("summary", "已根据偏好生成行程"), 160, "规划说明")
             return {"days": days, "summary": summary, "checks": checks, "model": MODEL}
+        except ModelFatal:
+            raise
+        except ModelRetryable as error:
+            if attempt:
+                raise
+            messages.append({"role": "user", "content": "上一次响应未成功解析或连接中断。请重新输出完整、有效的 JSON，包含 days 与 summary。"})
         except ValueError as error:
             if attempt:
                 raise RuntimeError(f"AI 行程未通过约束检查：{error}") from error
-            messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请重新输出完整 JSON，补齐每日餐饮、过夜住宿、往返交通并修正预算。"})
+            messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请重新输出完整 JSON，补齐每日餐饮、过夜住宿、往返交通、检查时间与往返方向并修正预算。"})
+    raise RuntimeError("DeepSeek 生成失败，请稍后重试")
 
 
 def referenced_days(instruction: str, duration: int, start_date: str | None = None) -> set[int]:
@@ -281,10 +404,26 @@ def referenced_days(instruction: str, duration: int, start_date: str | None = No
 
 def protected_days_in(instruction: str, duration: int, start_date: str | None = None) -> set[int]:
     protected = set()
+    protection = re.compile(r"保留|保持原样|保持不变|不要改|不要动|别改|别动|不修改|不变|原样")
+    whole_instruction_days = referenced_days(instruction, duration, start_date)
     for clause in re.split(r"[，,。；;]", instruction):
-        if re.search(r"保留|保持不变|不要改|别改|不修改|不变", clause):
-            protected.update(referenced_days(clause, duration, start_date))
+        if not protection.search(clause):
+            continue
+        mentioned = referenced_days(clause, duration, start_date)
+        if mentioned:
+            protected.update(mentioned)
+        elif re.search(r"其他|其余|别的|剩余", clause):
+            protected.update(set(range(1, duration + 1)) - whole_instruction_days)
     return protected
+
+
+KEEP_COST_PATTERN = re.compile(
+    r"(?:花费|费用|成本|预算|总价|总费用)(?:不能|不要|不再|别|不)(?:增加|提高|上涨|变多|涨)"
+    r"|(?:花费|费用|成本|预算|总价|总费用)不变|保持(?:预算|费用|总价)不变")
+
+
+def wants_keep_cost(instruction: str) -> bool:
+    return bool(KEEP_COST_PATTERN.search(instruction))
 
 
 def revise(data: dict) -> dict:
@@ -324,7 +463,7 @@ def revise(data: dict) -> dict:
     keep_cost = data.get("keep_cost", False)
     if not isinstance(keep_cost, bool):
         raise ValueError("费用约束格式不正确")
-    keep_cost = keep_cost or bool(re.search(r"花费不增加|费用不增加|成本不增加|花费不能增加|费用不能增加|预算不增加|预算不能增加", instruction))
+    keep_cost = keep_cost or wants_keep_cost(instruction)
     before_total = estimated_cost(days)
     instruction_context = f"只修改第 {','.join(map(str, sorted(targets)))} 天。" if targets else "可根据要求修改相关日期。"
     instruction_context += f"第 {','.join(map(str, sorted(protected)))} 天必须保持完全不变。" if protected else ""
@@ -334,6 +473,7 @@ def revise(data: dict) -> dict:
               "请根据用户要求只返回需要改变的日期，未改变的日期不要放进 updates。"
               "请尽量保持原地点、预算和其余日期不变，遵守用户明确的保留条件。"
               f"所有费用均是 {party_size} 人合计估算，必须包含景点活动、餐饮、住宿、市内及往返交通；不得声称是实时价格。"
+              "每日活动与用餐时间不得重叠（每餐按 60 分钟预留），活动不得跨午夜；去程与返程的 from/to 必须与出发地、目的地一致。"
               "每个 updates 项必须包含该日期完整的 activities、meals、lodging、transport_cost、transport_plan、travel_legs，保留未要求变更的细节。"
               "只输出 JSON："
               '{"updates":[{"day":2,"title":"...","transport_cost":30,"transport_plan":"地铁与步行",'
@@ -342,39 +482,53 @@ def revise(data: dict) -> dict:
               '"lodging":null,"travel_legs":[]}],"summary":"一句话说明改动"}。'
               "现有行程 JSON：" + json.dumps(days, ensure_ascii=False))
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
+    deadline = time.monotonic() + MODEL_BUDGET
     for attempt in range(2):
-        result = deepseek(messages)
+        remaining = deadline - time.monotonic()
+        if remaining < 2:
+            raise RuntimeError("DeepSeek 调整超时，请稍后重试")
         try:
+            result = deepseek(messages, timeout=max(2.0, min(MODEL_TIMEOUT, remaining)))
             updates = result.get("updates")
             if not isinstance(updates, list) or not updates or len(updates) > duration:
                 raise ValueError("没有返回可用的行程修改")
             patched = list(days)
-            seen: set[int] = set()
+            touched: set[int] = set()
             for raw in updates:
                 if not isinstance(raw, dict) or isinstance(raw.get("day"), bool) or not isinstance(raw.get("day"), int):
                     raise ValueError("修改日期无效")
                 n = raw["day"]
-                if n in seen or not 1 <= n <= duration or n in protected or (targets and n not in targets):
+                if n in touched or not 1 <= n <= duration or n in protected or (targets and n not in targets):
                     raise ValueError("修改了未指定或已保护的日期")
                 patched[n - 1] = clean_day(raw, n, complete=complete_plan, overnight=n < duration)
-                seen.add(n)
-            if complete_plan and origin != destination:
-                if not any(leg["phase"] == "去程" for leg in patched[0]["travel_legs"]):
-                    raise ValueError("缺少去程交通安排")
-                if not any(leg["phase"] == "返程" for leg in patched[-1]["travel_legs"]):
-                    raise ValueError("缺少返程交通安排")
+                touched.add(n)
+            if complete_plan:
+                check_travel_legs(patched, origin, destination, duration)
             if patched == days:
                 raise ValueError("行程没有实际变化")
+            changed = [n for n in range(1, duration + 1) if patched[n - 1] != days[n - 1]]
+            changes = [{"day": n, "fields": changed_fields(days[n - 1], patched[n - 1])} for n in changed]
             checks = check_budget(patched, budget, before_total if keep_cost else None)
             checks["protected_days_unchanged"] = all(patched[n - 1] == days[n - 1] for n in protected)
             checks["protected_days"] = sorted(protected)
             checks["previous_estimated_cost"] = before_total
+            checks["items"] = build_check_items(patched, budget, checks["estimated_cost"], origin=origin,
+                destination=destination, duration=duration, complete_plan=complete_plan,
+                protected=protected, changed_days=changed, keep_cost=keep_cost, previous_cost=before_total)
             summary = text(result.get("summary", "已调整行程"), 160, "调整说明")
-            return {"days": patched, "changed_days": sorted(seen), "summary": summary, "checks": checks, "model": MODEL}
+            return {"days": patched, "changed_days": changed, "changes": changes,
+                    "summary": summary, "checks": checks, "model": MODEL}
+        except ModelFatal:
+            raise
+        except ModelRetryable as error:
+            if attempt:
+                raise
+            messages.append({"role": "user", "content": "上一次响应未成功解析或连接中断。请重新输出完整、有效的 JSON，包含 updates 与 summary。"})
         except ValueError as error:
             if attempt:
                 raise RuntimeError(f"AI 修改未通过约束检查：{error}") from error
             messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请保留受保护日期，并重新输出完整 JSON。"})
+    raise RuntimeError("DeepSeek 调整失败，请稍后重试")
 
 
 def route_map(data: dict) -> dict:
@@ -511,22 +665,36 @@ class Handler(SimpleHTTPRequestHandler):
             self.json_response(404, {"error": "接口不存在"})
             return
         origin = self.headers.get("Origin")
-        if origin and origin != f"http://{self.headers.get('Host')}":
-            self.json_response(403, {"error": "跨站请求被拒绝"})
-            return
+        if origin:
+            parsed_origin = urllib.parse.urlparse(origin)
+            if parsed_origin.scheme not in ("http", "https") or parsed_origin.netloc != self.headers.get("Host", ""):
+                self.json_response(403, {"error": "跨站请求被拒绝"})
+                return
         size = self.headers.get("Content-Length", "")
         if not size.isdigit() or not 0 < int(size) <= MAX_BODY:
             self.json_response(413, {"error": "请求内容过大或为空"})
             return
+        if self.path.endswith("generate"):
+            scope = "generate"
+        elif self.path.endswith("revise"):
+            scope = "revise"
+        elif self.path == "/api/map/day":
+            scope = "map"
+        else:
+            scope = "weather"
+        client_header = self.headers.get("X-Trip-Client", "")
+        client_key = client_header if re.fullmatch(r"[A-Za-z0-9_-]{8,64}", client_header) else self.client_address[0]
         with _lock:
             now = time.monotonic()
-            history = [t for t in _calls.get(self.client_address[0], []) if now - t < RATE_WINDOW]
-            if len(history) >= RATE_LIMIT:
+            bucket = (client_key, scope)
+            history = [t for t in _calls.get(bucket, []) if now - t < RATE_WINDOW]
+            if len(history) >= RATE_LIMITS[scope]:
                 self.json_response(429, {"error": "请求过于频繁，请稍后再试"})
                 return
             history.append(now)
-            _calls[self.client_address[0]] = history
-        if not _slots.acquire(blocking=False):
+            _calls[bucket] = history
+        slot = _model_slots if scope in ("generate", "revise") else _aux_slots
+        if not slot.acquire(blocking=False):
             self.json_response(503, {"error": "服务繁忙，请稍后重试"})
             return
         try:
@@ -547,7 +715,7 @@ class Handler(SimpleHTTPRequestHandler):
         except (RuntimeError, OSError) as error:
             self.json_response(502, {"error": str(error)})
         finally:
-            _slots.release()
+            slot.release()
 
 
 if __name__ == "__main__":
