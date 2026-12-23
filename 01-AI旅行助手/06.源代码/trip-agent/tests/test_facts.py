@@ -147,7 +147,7 @@ class EvidenceTests(unittest.TestCase):
         with patch.object(server, "deepseek", return_value={"days": days, "summary": "测试"}) as model:
             with self.assertRaisesRegex(RuntimeError, "候选库"):
                 server.generate(generate_payload())
-        self.assertEqual(model.call_count, 2)
+        self.assertEqual(model.call_count, server.MAX_MODEL_ATTEMPTS)
 
     def test_unknown_map_point_never_calls_model(self):
         with patch.object(server, "deepseek") as model:

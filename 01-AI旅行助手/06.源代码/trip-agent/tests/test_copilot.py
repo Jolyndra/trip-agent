@@ -127,6 +127,18 @@ class CopilotValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "跨越午夜"):
             server.clean_day(item, 1, complete=True, overnight=True)
 
+    def test_conflicting_meal_is_moved_when_repair_enabled(self):
+        item = complete_day(1)
+        item["activities"][0]["duration_minutes"] = 240
+        adjustments = []
+        cleaned = server.clean_day(item, 1, complete=True, overnight=True, repair=True, adjustments=adjustments)
+        self.assertEqual(adjustments, [{"day": 1, "meal_type": "午餐", "from": "12:00", "to": "14:30"}])
+        self.assertEqual(cleaned["meals"][0]["time"], "14:30")
+        self.assertEqual(cleaned["activities"][0]["duration_minutes"], 240)
+        # A normal call without repair still rejects the conflict.
+        with self.assertRaisesRegex(ValueError, "时间冲突"):
+            server.clean_day(item, 1, complete=True, overnight=True)
+
     def test_zero_total_cost_is_rejected(self):
         item = complete_day(1)
         item["transport_cost"] = 0
@@ -146,6 +158,44 @@ class CopilotValidationTests(unittest.TestCase):
         server.validate_summary_total("全程按2人合计约4680元规划，预留余量。", 4680)
         server.validate_summary_total("全程预算控制在5000元以内。", 4680)
 
+    def test_generic_placeholder_places_are_rejected(self):
+        for place in ("城市中心公园", "市中心街区", "城市特色街区", "城市公园", "当地博物馆", "商业步行街"):
+            item = complete_day(1)
+            item["activities"][0]["place"] = place
+            cleaned = server.clean_day(item, 1, complete=True, overnight=True)
+            with self.assertRaisesRegex(ValueError, "泛化占位"):
+                server.check_place_quality([cleaned], "北京")
+
+    def test_repeated_place_on_different_days_is_rejected(self):
+        first = server.clean_day(complete_day(1), 1, complete=True, overnight=True)
+        second_raw = complete_day(2, last=True)
+        second_raw["activities"][0]["place"] = "地点1A"
+        second = server.clean_day(second_raw, 2, complete=True, overnight=False)
+        with self.assertRaisesRegex(ValueError, "重复"):
+            server.check_place_quality([first, second], "成都")
+
+    def test_budget_below_target_retried_then_marked_warning(self):
+        payload = generate_payload()
+        payload["budget"] = 1000
+        # complete_day(1) + complete_day(2,last) totals 600 -> 60% of 1000, below 70% target.
+        with patch.object(server, "deepseek", return_value={"days": [complete_day(1), complete_day(2, last=True)], "summary": "轻松游"}) as mocked:
+            result = server.generate(payload)
+        self.assertEqual(mocked.call_count, 3)
+        items = {item["id"]: item for item in result["checks"]["items"]}
+        self.assertEqual(items["budget_target"]["status"], "warning")
+        self.assertIn("60.0%", items["budget_target"]["detail"])
+        self.assertEqual(result["checks"]["estimated_cost"], 600)
+
+    def test_budget_within_target_band_passes_without_extra_retry(self):
+        payload = generate_payload()
+        payload["budget"] = 800
+        with patch.object(server, "deepseek", return_value={"days": [complete_day(1), complete_day(2, last=True)], "summary": "轻松游"}) as mocked:
+            result = server.generate(payload)
+        self.assertEqual(mocked.call_count, 1)
+        items = {item["id"]: item for item in result["checks"]["items"]}
+        self.assertEqual(items["budget_target"]["status"], "passed")
+        self.assertIn("75.0%", items["budget_target"]["detail"])
+
     def test_wrong_travel_leg_direction_is_retried_then_rejected(self):
         first = complete_day(1)
         first["travel_legs"][0]["from"] = "北京"
@@ -154,7 +204,7 @@ class CopilotValidationTests(unittest.TestCase):
         with patch.object(server, "deepseek", return_value={"days": [first, complete_day(2, last=True)], "summary": "x"}) as mocked:
             with self.assertRaisesRegex(RuntimeError, "去程起终点应为 上海→成都"):
                 server.generate(payload)
-        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(mocked.call_count, 3)
 
     def test_return_leg_in_wrong_day_is_rejected(self):
         days = [complete_day(1), middle_day(2), complete_day(3, last=True)]
@@ -185,6 +235,7 @@ class CopilotValidationTests(unittest.TestCase):
 
     def test_malformed_json_error_is_retried(self):
         payload = generate_payload()
+        payload["budget"] = 800  # 600 estimate falls inside the 70%-100% target band
         with patch.object(server, "deepseek", side_effect=[
                 server.ModelRetryable("DeepSeek 返回的 JSON 无法解析，请重试"),
                 {"days": [complete_day(1), complete_day(2, last=True)], "summary": "重试成功"}]) as mocked:
