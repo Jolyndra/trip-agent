@@ -174,7 +174,9 @@ def amap_verify(ctx, provider, name):
     target = canonical(name)
     if len(target) < 2:
         return None
-    if re.fullmatch(r"(?:博物馆|博物院|公园|景区|风景区|古镇|古城|寺庙|广场|动物园|游乐园|植物园|森林公园|湿地公园)", target):
+    # Museums, parks and scenic areas are real attractions, not filler words.
+    # Only truly empty location placeholders are blocked before AMap lookup.
+    if re.fullmatch(r"(?:城市中心|市中心|风情小镇|特色小镇)", target):
         return None
     hits = provider.verify_place(name)
     scored = []
@@ -314,6 +316,19 @@ def _place_name_variants(place, city):
 
 def resolve(ctx, name):
     normalized = canonical(name)
+    # Explicit candidate names and stored aliases always win over derived
+    # substrings; "穿山景区" must choose the main POI, not its 湖心岛 child.
+    explicit = [
+        place for place in ctx["places"]
+        if normalized in {canonical(n) for n in [place["name"], *place.get("aliases", [])]}
+    ]
+    if len(explicit) == 1:
+        return explicit[0]
+    if len(explicit) > 1:
+        by_name = [place for place in explicit if canonical(place["name"]) == normalized]
+        if len(by_name) == 1:
+            return by_name[0]
+        raise ValueError(f"地点「{name}」匹配到多个候选，请使用候选库中的完整规范名称")
     exact = [place for place in ctx["places"] if normalized in _place_name_variants(place, ctx["city"])]
     if len(exact) == 1:
         return exact[0]

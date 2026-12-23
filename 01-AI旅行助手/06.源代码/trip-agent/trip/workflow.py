@@ -428,7 +428,16 @@ def repair(state: PlanningState, runtime: Runtime):
     issue = constraints.feedback(state["draft"], state, state["issue"])
     runtime.context.report("supervisor", "warning", "需要修正 · " + issue)
     target = constraints.spend_target_requested(state, online=runtime.context.model.model != "demo")
-    maximum = 3 if target else 2
+    # Complex, repairable checks often surface one issue per draft with real
+    # models (arrival timing, then budget, then a missing weather backup).
+    # Keep the ordinary two-draft bound, but allow one extra repair for these
+    # concrete, actionable problems. Terminal errors (invented places, bad
+    # structured output) and the audit-only case still stop after two drafts.
+    repairable = any(
+        marker in issue
+        for marker in ("无法赶上", "天气备选", "超出", "跨日期重复", "匹配到多个候选")
+    )
+    maximum = 3 if target or repairable else 2
     if state["attempt"] >= maximum:
         raise GatewayError(("三次" if maximum == 3 else "两次") + "规划均未通过审查：" + issue)
     return {"feedback": {"issue": issue, "previous_draft": state["draft"]}}

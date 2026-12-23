@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import facts
-from trip import constraints, places, tools
+from trip import constraints, domain, places, tools
 
 
 def amap_row(ident="B000A123", name="西湖风景名胜区", **extra):
@@ -197,16 +197,43 @@ class AmapCardTests(unittest.TestCase):
         row = amap_row(ident="B0QIXING", name="七星公园七星岩洞", address="七星公园内", adname="七星区",
                        cityname="桂林市", location="110.311587,25.275195",
                        type="风景名胜;风景名胜相关;旅游景点", typecode="110200")
+        museum = amap_row(ident="B0MUSEUM", name="桂林博物馆", address="平桂西路", adname="临桂区",
+                          cityname="桂林市", location="110.100000,25.250000",
+                          type="科教文化服务;博物馆;博物馆", typecode="140100")
         with patch("trip.tools.secret", return_value="a" * 32):
             city = tools.CityTools("桂林", lambda *_: None)
         ctx = {"city": "桂林", "places": [], "note": "", "policy": "strict"}
-        with patch.object(city, "verify_place", return_value=[row]):
+        with patch.object(city, "verify_place", return_value=[row, museum]):
             added = facts.amap_verify(ctx, city, "七星岩")
             self.assertEqual(added["name"], "七星公园七星岩洞")
             self.assertIn("七星岩", added["aliases"])
             self.assertEqual(facts.resolve(ctx, "七星岩")["id"], "amap:B0QIXING")
-            # Generic single words are never accepted as a verified attraction.
-            self.assertIsNone(facts.amap_verify(ctx, city, "博物馆"))
+            # A city museum is a legitimate attraction: "博物馆" can resolve
+            # to a sourced real museum instead of being blanket-rejected.
+            museum_added = facts.amap_verify(ctx, city, "博物馆")
+            self.assertEqual(museum_added["name"], "桂林博物馆")
+            self.assertEqual(facts.resolve(ctx, "博物馆")["id"], "amap:B0MUSEUM")
+            # Only empty location placeholders are rejected before verification.
+            self.assertIsNone(facts.amap_verify(ctx, city, "市中心"))
+            self.assertIsNone(facts.amap_verify(ctx, city, "风情小镇"))
+
+    def test_exact_candidate_name_wins_over_child_alias_and_museum_is_not_filler(self):
+        parent = amap_row(ident="BCHUANSHAN", name="穿山景区", adname="七星区", cityname="桂林市",
+                          location="110.33,25.26")
+        child = amap_row(ident="BCHUANSHAN2", name="穿山景区-穿山公园湖心岛", adname="七星区",
+                         cityname="桂林市", location="110.331,25.261")
+        ctx = {"city": "桂林", "places": [], "note": "", "policy": "strict"}
+        with patch("trip.tools.secret", return_value="a" * 32), \
+                patch("trip.tools.amap_get", return_value={"status": "1", "pois": [parent, child]}):
+            city = tools.CityTools("桂林", lambda *_: None)
+            ctx = facts.context("桂林", provider=city)
+        self.assertEqual(facts.resolve(ctx, "穿山景区")["id"], "amap:BCHUANSHAN")
+        day = {"day": 1, "activities": [{"place": "博物馆"}, {"place": "风情小镇"}]}
+        with self.assertRaisesRegex(ValueError, "泛化占位"):
+            domain.check_place_quality([day], {1})
+        # A real museum name (or AMap-resolved bare 博物馆) is a legitimate stop.
+        day["activities"][1]["place"] = "桂林博物馆"
+        domain.check_place_quality([day], {1})
 
 
 if __name__ == "__main__":
