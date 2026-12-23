@@ -111,7 +111,9 @@ def scope(data, trip):
         for token in re.findall(r"\d{4}-\d{2}-\d{2}|(?<!\d)\d{1,2}月\d{1,2}日", part):
             for i in range(count):
                 day = start + timedelta(days=i)
-                if token == day.isoformat() or re.fullmatch(rf"0?{day.month}月0?{day.day}日", token):
+                if token == day.isoformat() or re.fullmatch(
+                    rf"0?{day.month}月0?{day.day}日", token
+                ):
                     found.add(i + 1)
                     break
             else:
@@ -169,7 +171,8 @@ def clean_day(raw, n, count):
 
     def fields(item, *names):
         return {
-            key: text(item.get(key), 240 if key == "description" else 90, label + key) for key in names
+            key: text(item.get(key), 240 if key == "description" else 90, label + key)
+            for key in names
         }
 
     activities = []
@@ -196,7 +199,9 @@ def clean_day(raw, n, count):
     meals = []
     for item in rows(raw.get("meals"), 1, 3, label + "餐饮"):
         clock(item.get("time"))
-        meals.append(dict(**fields(item, "meal_type", "time", "place", "description"), cost=cost(item)))
+        meals.append(
+            dict(**fields(item, "meal_type", "time", "place", "description"), cost=cost(item))
+        )
     if len({m["meal_type"] for m in meals}) != len(meals):
         raise ValueError(label + "餐别重复")
     previous_end = 0
@@ -212,7 +217,9 @@ def clean_day(raw, n, count):
         for meal in meals:
             meal_at = clock(meal["time"])
             if at < meal_at + MEAL_MINUTES and meal_at < at + activity["duration_minutes"]:
-                raise ValueError(f"{label}{activity['place']}与{meal['meal_type']}时间冲突，每餐预留 60 分钟")
+                raise ValueError(
+                    f"{label}{activity['place']}与{meal['meal_type']}时间冲突，每餐预留 60 分钟"
+                )
     stay = raw.get("lodging")
     if n < count:
         if not isinstance(stay, dict):
@@ -239,13 +246,24 @@ def clean_day(raw, n, count):
         transport_plan=text(raw.get("transport_plan"), 240, "交通计划"),
         transport_cost=number(raw.get("transport_cost"), 0, 100000, label + "市内交通"),
     )
-    if raw.get("weather_backup"):
-        day["weather_backup"] = text(raw["weather_backup"], 240, label + "天气备选")
+    backup = raw.get("weather_backup")
+    if not backup:
+        # Some models attach the backup to the affected activity. Keep the association
+        # when converting it to the single day-level field used by review and the UI.
+        backup = "。".join(
+            item["place"] + " · " + text(item["weather_backup"], 240, label + "天气备选")
+            for item in raw["activities"]
+            if item.get("weather_backup")
+        )
+    if backup:
+        day["weather_backup"] = text(backup, 240, label + "天气备选")
     return day
 
 
 def normalize(days, count):
-    return [clean_day(item, i, count) for i, item in enumerate(rows(days, count, count, "行程天数"), 1)]
+    return [
+        clean_day(item, i, count) for i, item in enumerate(rows(days, count, count, "行程天数"), 1)
+    ]
 
 
 def total(days):
@@ -261,22 +279,28 @@ def endpoint(value, city):
     """Allow a named terminal within the city, without matching arbitrary substrings."""
     base = city.removesuffix("市") or city
     return value in {city, base, base + "市"} or bool(
-        re.fullmatch(re.escape(base) + r"市?[\u4e00-\u9fffA-Za-z0-9·]{0,16}(?:站|机场|码头)(?:T\d+航站楼)?", value)
+        re.fullmatch(
+            re.escape(base) + r"市?[\u4e00-\u9fffA-Za-z0-9·]{0,16}(?:站|机场|码头)(?:T\d+航站楼)?",
+            value,
+        )
     )
 
 
 def check_travel_legs(days, origin, destination, count):
-    expected = {} if origin == destination else {
-        "去程": (1, origin, destination), "返程": (count, destination, origin)
-    }
+    dates = {"去程": 1, "返程": count}
+    expected = (
+        {}
+        if origin == destination
+        else {"去程": (origin, destination), "返程": (destination, origin)}
+    )
     for day in days:
         for leg in day["travel_legs"]:
             phase = leg["phase"]
-            if phase in ("去程", "返程") and day["day"] != (1 if phase == "去程" else count):
+            if phase in dates and day["day"] != dates[phase]:
                 raise ValueError(f"第 {day['day']} 天不应安排{phase}")
             if phase not in expected:
                 raise ValueError("往返交通重复、阶段无效或同城行程包含跨城交通")
-            _, start, end = expected.pop(phase)
+            start, end = expected.pop(phase)
             if not endpoint(leg["from"], start) or not endpoint(leg["to"], end):
                 raise ValueError(f"{phase}起终点应为 {start}→{end}，请检查起止城市")
     if expected:
@@ -303,35 +327,79 @@ def check_items(trip, limits, changed, price, previous):
 
     items = []
     if limits:
-        items.append(passed(
-            "scope", "只修改允许日期",
-            f"受保护日期为{labels(limits['protected_days'])}，实际变更为{labels(changed)}",
-        ))
+        items.append(
+            passed(
+                "scope",
+                "只修改允许日期",
+                f"受保护日期为{labels(limits['protected_days'])}，实际变更为{labels(changed)}",
+            )
+        )
     origin, dest = trip["origin"], trip["destination"]
-    legs = "同城未计算跨城交通" if origin == dest else f"首日 {origin} → {dest}，末日 {dest} → {origin}"
+    legs = (
+        "同城未计算跨城交通"
+        if origin == dest
+        else f"首日 {origin} → {dest}，末日 {dest} → {origin}"
+    )
     budget = f"估算 ¥{price}，预算 ¥{trip['budget']}"
     if limits.get("keep_cost"):
         budget += f"，不高于修改前 ¥{previous}"
-    items.extend([
-        passed("structure", "每日食宿齐全", f"共 {trip['duration']} 天，每日 1 至 3 餐，按过夜天数安排住宿"),
-        passed("timeline", "游览与用餐无重叠", "按活动时长及每餐 60 分钟检查，不跨午夜。通勤与班次需另行核对。"),
-        passed("travel_legs", "往返方向与日期正确", legs),
-        passed("budget", "全程费用在预算内", budget),
-        dict(id="price_verification", label="票价与开放情况待核实", status="unverified",
-             detail="未接入实时票价、房源库存和预约余量。场馆提示仅供参考，请在出发前核实。"),
-    ])
+    items.extend(
+        [
+            passed(
+                "structure",
+                "每日食宿齐全",
+                f"共 {trip['duration']} 天，每日 1 至 3 餐，按过夜天数安排住宿",
+            ),
+            passed(
+                "timeline",
+                "游览与用餐无重叠",
+                "按活动时长及每餐 60 分钟检查，不跨午夜。通勤与班次需另行核对。",
+            ),
+            passed("travel_legs", "往返方向与日期正确", legs),
+            passed("budget", "全程费用在预算内", budget),
+            dict(
+                id="price_verification",
+                label="票价与开放情况待核实",
+                status="unverified",
+                detail="未接入实时票价、房源库存和预约余量。场馆提示仅供参考，请在出发前核实。",
+            ),
+        ]
+    )
     return items
 
 
 def summary_text(value, price):
     # Treat any free-form RMB amounts as untrusted. Retain the route and render the total once.
     value = text(value, 350, "规划说明")
-    if re.search(r"(?:[¥￥]|人民币)|[\d零一二三四五六七八九十百千万]\s*(?:元|块)|(?:预算|费用|总计|合计|总价|估算)[^。]{0,9}\d", value):
-        parts = [s for s in re.split(r"[。；;！\n]", value)
-                 if s and not re.search(r"¥|￥|人民币|元|块|费用|预算|总计|合计|总价|估算", s)]
+    if re.search(
+        r"(?:[¥￥]|人民币)|[\d零一二三四五六七八九十百千万]\s*(?:元|块)|(?:预算|费用|总计|合计|总价|估算)[^。]{0,9}\d",
+        value,
+    ):
+        parts = [
+            s
+            for s in re.split(r"[。；;！\n]", value)
+            if s and not re.search(r"¥|￥|人民币|元|块|费用|预算|总计|合计|总价|估算", s)
+        ]
         value = "。".join(parts[:2])[:290]
         value = (value + "。" if value else "") + f"全员费用按明细合计约 {price} 元。"
     return value
+
+
+def restore_generation(patch, original, count):
+    """Recover a partial *repair* against the same complete draft, then revalidate all days."""
+    if not isinstance(original, dict):
+        raise ValueError("修复缺少原始行程，请完整输出 days")
+    days = rows(original.get("days"), count, count, "原始行程天数").copy()
+    for n, day in enumerate(days, 1):
+        number(day.get("day"), n, n, "原始日期编号")
+    seen = set()
+    for item in rows(patch["updates"], 1, count, "修复日期"):
+        n = number(item.get("day"), 1, count, "修复日期编号")
+        if n in seen:
+            raise ValueError("修复日期重复")
+        seen.add(n)
+        days[n - 1] = item
+    return dict(days=days, summary=patch.get("summary") or original.get("summary"))
 
 
 def review(draft, state):
@@ -363,7 +431,8 @@ def review(draft, state):
     if old:
         for n in changed:
             fields = [
-                {"field": field, "label": label} for field, label in CHANGE_FIELDS.items()
+                {"field": field, "label": label}
+                for field, label in CHANGE_FIELDS.items()
                 if days[n - 1].get(field) != old[n - 1].get(field)
             ]
             changes.append({"day": n, "fields": fields})

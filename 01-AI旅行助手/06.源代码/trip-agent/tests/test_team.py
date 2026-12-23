@@ -42,7 +42,12 @@ class TravelRules(unittest.TestCase):
                 domain.read_trip(self.trip | changes)
 
     def test_meals_lodging_and_roundtrip(self):
-        for key, bad in [("meals", []), ("lodging", None), ("travel_legs", []), ("transport_cost", -1)]:
+        for key, bad in [
+            ("meals", []),
+            ("lodging", None),
+            ("travel_legs", []),
+            ("transport_cost", -1),
+        ]:
             days = deepcopy(self.days)
             days[0][key] = bad
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -69,7 +74,9 @@ class TravelRules(unittest.TestCase):
     def test_budget_and_previous_cap(self):
         self.assertEqual(domain.total(self.days), 4200)
         with self.assertRaisesRegex(ValueError, "超过预算"):
-            domain.review(dict(days=self.days, summary="超出"), {"trip": self.trip | {"budget": 4199}})
+            domain.review(
+                dict(days=self.days, summary="超出"), {"trip": self.trip | {"budget": 4199}}
+            )
         limits = domain.scope(dict(instruction="第二天晚出发，费用不能增加"), self.trip)
         state = dict(trip=self.trip, current_days=self.days, revision=limits)
         with self.assertRaisesRegex(ValueError, "不能增加"):
@@ -78,7 +85,10 @@ class TravelRules(unittest.TestCase):
     def test_date_and_lock_scope(self):
         second = domain.parse_date(self.trip["start_date"]) + timedelta(days=1)
         limits = domain.scope(
-            {"instruction": f"保留第一天，{second.month}月{second.day}日晚出发", "protected_days": [3]},
+            {
+                "instruction": f"保留第一天，{second.month}月{second.day}日晚出发",
+                "protected_days": [3],
+            },
             self.trip,
         )
         self.assertEqual(limits["allowed_days"], [2])
@@ -109,9 +119,10 @@ class TravelRules(unittest.TestCase):
 
 
 class Collaboration(unittest.TestCase):
-    @patch("trip.tools.secret", return_value="")
+    @patch("trip.tools.secret", return_value="a" * 32)
     @patch("trip.gateway.read_json")
-    def test_parallel_team_and_tool_roundtrip(self, read, _):
+    @patch("trip.tools.get", return_value={"status": "1", "pois": [{"name": "人民公园"}]})
+    def test_parallel_team_and_tool_roundtrip(self, get, read, _):
         """Exercise real request formatting and all role handoffs without making a paid call."""
         trip = sample()
         gate = threading.Barrier(4, timeout=5)
@@ -135,24 +146,32 @@ class Collaboration(unittest.TestCase):
                 self.assertEqual(context["indoor_priority_dates"], [trip["start_date"]])
                 if role == "景点":
                     if len(logs) == 2:
-                        self.assertIn("day_weather", str(body["tools"]))
+                        self.assertNotIn("day_weather", str(body["tools"]))
+                        self.assertIn("find_places", str(body["tools"]))
+                        self.assertEqual(context["weather_guide"][trip["start_date"]]["rain"], 90)
                         return message(
                             tool_calls=[
                                 {
                                     "id": "a1",
                                     "type": "function",
-                                    "function": {"name": "day_weather", "arguments": '{"day":"1"}'},
+                                    "function": {
+                                        "name": "find_places",
+                                        "arguments": '{"keyword":"公园"}',
+                                    },
                                 }
                             ]
                         )
                     self.assertEqual(logs[-1]["role"], "tool")
                     self.assertEqual(logs[-1]["tool_call_id"], "a1")
-                    self.assertEqual(json.loads(logs[-1]["content"])["forecast"]["rain"], 90)
+                    self.assertEqual(
+                        json.loads(logs[-1]["content"])["places"][0]["name"], "人民公园"
+                    )
                 result = dict(advice=role + "建议")
             elif role == "行程规划":
                 self.assertEqual(len(context["advice"]), 4)
                 self.assertEqual(context["advice"]["hotel"], "住宿建议")
-                self.assertEqual(context["weather"], wet(trip))
+                self.assertEqual(context["weather_guide"][trip["start_date"]]["rain"], 90)
+                self.assertNotIn("weather", context)
                 result = dict(summary="生成完成", days=Demo().days)
             else:
                 self.assertEqual(role, "行程审查")
@@ -168,7 +187,8 @@ class Collaboration(unittest.TestCase):
         self.assertNotIn("test-only", str(result))
         self.assertTrue(any(e["status"] == "tool" for e in events))
 
-    def test_routing_memory_and_retry(self):
+    @patch("trip.tools.secret", return_value="")
+    def test_routing_memory_and_retry(self, _):
         trip = sample() | dict(days=Demo().days)
         original = deepcopy(trip)
         seen = []
@@ -241,7 +261,7 @@ class ProviderTests(unittest.TestCase):
                 save_key("modelflare", "two lines")
 
     @patch("trip.tools.get")
-    @patch("trip.tools.secret", return_value="not-a-key")
+    @patch("trip.tools.secret", return_value="a" * 32)
     def test_transport_tool_uses_search_results(self, _, get):
         city = tools.CityTools("成都", Mock())
         get.side_effect = [
@@ -274,7 +294,9 @@ class ProviderTests(unittest.TestCase):
 
     @patch("trip.gateway.read_json")
     def test_gateway_errors_exclude_credentials(self, read):
-        read.side_effect = urllib.error.HTTPError("https://example.test", 401, "test-only", {}, None)
+        read.side_effect = urllib.error.HTTPError(
+            "https://example.test", 401, "test-only", {}, None
+        )
         with self.assertRaises(GatewayError) as raised:
             Gateway("test-only").complete([])
         self.assertNotIn("test-only", str(raised.exception))
@@ -282,14 +304,16 @@ class ProviderTests(unittest.TestCase):
 
     def test_arbitrary_tool_rejected(self):
         model = Gateway("test-only")
-        model.complete = Mock(return_value={"tool_calls": [{"id": "n", "function": {"name": "unknown"}}]})
+        model.complete = Mock(
+            return_value={"tool_calls": [{"id": "n", "function": {"name": "unknown"}}]}
+        )
         execute = Mock()
         with self.assertRaises(BadAnswer):
             model.ask("测试", "JSON", {}, [tools.function("day_weather", "天气")], execute)
         execute.assert_not_called()
 
     @patch("trip.tools.get")
-    @patch("trip.tools.secret", return_value="not-a-key")
+    @patch("trip.tools.secret", return_value="a" * 32)
     def test_amap_allowed_arguments_and_fallback(self, _, get):
         city = tools.CityTools("成都", Mock())
         get.return_value = {
@@ -298,17 +322,24 @@ class ProviderTests(unittest.TestCase):
         }
         data = city.call("hotel", "find_places", {"keyword": "地铁站", "city": "其他城市"})
         self.assertEqual(data["places"][0]["name"], "酒店")
-        self.assertEqual(get.call_args.kwargs["city"], "成都")
-        self.assertNotIn("not-a-key", str(data))
+        self.assertEqual(get.call_args.kwargs["region"], "成都")
+        self.assertEqual(get.call_args.kwargs["city_limit"], "true")
+        self.assertNotIn("a" * 32, str(data))
         with self.assertRaises(ValueError):
             city.call("food", "walk_between", {})
         get.side_effect = OSError("unavailable")
-        self.assertEqual(city.call("hotel", "find_places", {"keyword": "酒店"})["status"], "unavailable")
+        self.assertEqual(city.call("hotel", "find_places", {"keyword": "地铁站"}), data)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(
+            city.call("hotel", "find_places", {"keyword": "民宿"})["status"], "unavailable"
+        )
 
     @patch("trip.tools.get", side_effect=OSError)
     def test_weather_and_map_outages(self, get):
         with patch.dict(tools._CACHE, {}, clear=True):
             self.assertEqual(tools.weather(sample())["status"], "unavailable")
-        result = tools.route({"destination": "成都", "activities": Demo().days[0]["activities"]}, None)
+        result = tools.route(
+            {"destination": "成都", "activities": Demo().days[0]["activities"]}, None
+        )
         self.assertEqual(result["kind"], "sequence")
         self.assertEqual(len(result["points"]), 2)

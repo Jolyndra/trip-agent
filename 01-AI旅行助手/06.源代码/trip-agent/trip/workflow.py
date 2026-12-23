@@ -7,22 +7,27 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from typing_extensions import TypedDict
 
-from . import domain, weather
+from . import constraints, domain, venues, weather
 from .gateway import GatewayError
 
 
-class PlanningState(TypedDict, total=False):
+class ResearchResult(TypedDict, total=False):
+    weather: dict
+    weather_guide: dict
+    indoor_priority_dates: list[str]
+    advice: Annotated[dict, or_]
+
+
+class PlanningState(ResearchResult, total=False):
     trip: dict
     current_days: list
     previous_total: int
     revision: dict
+    timing_only: bool
+    closed_venues: list[dict]
     brief: str
     roles: list[str]
-    weather: dict
-    weather_guide: dict
     outdoor_places: dict[int, list[str]]
-    indoor_priority_dates: list[str]
-    advice: Annotated[dict, or_]
     attempt: int
     draft: dict | None
     proposal: dict
@@ -37,7 +42,83 @@ def select(state, *keys):
 
 
 TRIP = ("trip", "revision", "current_days", "previous_total")
-BRIEF = (*TRIP, "brief", "weather_guide", "indoor_priority_dates")
+BRIEF = (*TRIP, "brief", "weather_guide", "indoor_priority_dates", "closed_venues")
+
+
+def scoped(state, role):
+    """Send only the editable days, with distinct inputs for each stage of a revision."""
+    request = select(state, *(TRIP if role == "needs" else BRIEF))
+    if role != "needs":
+        raw = state["weather"]["days"]
+        request["weather_guide"] = {
+            date: dict(
+                info,
+                **{k: v for k, v in raw.get(date, {}).items() if v is not None and k != "code"},
+            )
+            for date, info in state["weather_guide"].items()
+        }
+    if role == "reviewer":
+        proposal = state["proposal"]
+        days = [d for d in proposal["days"] if d["day"] in proposal["changed_days"]]
+        request["proposal"] = {
+            "days": days,
+            "checks": {
+                "estimated_cost": proposal["checks"]["estimated_cost"],
+                "weather_exposure": [
+                    row
+                    for row in proposal["checks"]["weather_exposure"]
+                    if row["day"] in proposal["changed_days"]
+                ],
+                "transfer_intervals": constraints.transfer_intervals(days),
+                "gaps": {d["day"]: constraints.agenda_gaps(d) for d in days},
+            },
+        }
+        request.pop("brief", None)
+    if "revision" not in request:
+        if role not in ("needs", "reviewer"):
+            request["budget_guide"] = constraints.budget_guide(request["trip"])
+        return request
+    limits = request["revision"].copy()
+    request["revision"] = limits
+    allowed = limits["allowed_days"]
+    if role not in ("needs", "planner"):
+        limits.pop("conversation", None)
+    visible = [d for d in request["current_days"] if d["day"] in allowed]
+    request["current_days"] = visible
+    request["unchanged_cost"] = state["previous_total"] - domain.total(visible)
+    ceiling = request["trip"]["budget"]
+    if limits["keep_cost"]:
+        ceiling = min(ceiling, state["previous_total"])
+    request["available_for_allowed_days"] = ceiling - request["unchanged_cost"]
+    if role not in ("planner", "reviewer"):
+        request["current_days"] = [
+            dict(
+                day=d["day"],
+                title=d["title"],
+                activities=[
+                    select(a, "time", "place", "duration_minutes") for a in d["activities"]
+                ],
+                **select(
+                    d,
+                    *{
+                        "hotel": ("lodging",),
+                        "food": ("meals",),
+                        "transport": ("travel_legs", "transport_plan"),
+                    }.get(role, ()),
+                ),
+            )
+            for d in visible
+        ]
+    if "weather_guide" in request:
+        request["weather_guide"] = {
+            date: info
+            for n, (date, info) in enumerate(request["weather_guide"].items(), 1)
+            if n in allowed
+        }
+        request["indoor_priority_dates"] = [
+            date for date in request["indoor_priority_dates"] if date in request["weather_guide"]
+        ]
+    return request
 
 
 def prepare(state: PlanningState, runtime: Runtime):
@@ -46,7 +127,11 @@ def prepare(state: PlanningState, runtime: Runtime):
 
 
 def needs(state: PlanningState, runtime: Runtime):
-    brief, roles = runtime.context.analyze(select(state, *TRIP))
+    if state.get("timing_only"):
+        brief = "单日时间调整，沿用已有地点与费用，核对用餐、衔接及天气备选"
+        runtime.context.report("needs", "done", brief)
+        return {"brief": brief, "roles": []}
+    brief, roles = runtime.context.analyze(scoped(state, "needs"))
     return {"brief": brief, "roles": roles}
 
 
@@ -72,9 +157,15 @@ def dispatch(state: PlanningState, runtime: Runtime):
     return {}
 
 
+def generation_dispatch(state: PlanningState, runtime: Runtime):
+    roles = runtime.context.generation_roles(state["trip"])
+    runtime.context.announce(roles)
+    return {"roles": roles}
+
+
 def specialist(role):
     def consult(state: PlanningState, runtime: Runtime):
-        advice = runtime.context.consult(role, select(state, *BRIEF, "weather"))
+        advice = runtime.context.consult(role, scoped(state, role))
         return {"advice": {role: advice}}
 
     return consult
@@ -82,10 +173,21 @@ def specialist(role):
 
 def compose(state: PlanningState, runtime: Runtime):
     attempt = state.get("attempt", 0) + 1
-    context = select(state, *BRIEF, "weather", "feedback")
-    context["advice"] = {role: state["advice"][role] for role in state["roles"]}
+    context = scoped(state, "planner")
+    if "feedback" in state:
+        context["feedback"] = state["feedback"]
+    context["advice"] = {
+        role: state["advice"][role] for role in state["roles"] if state["advice"][role]
+    }
     try:
         draft = runtime.context.draft(context)
+        if (
+            "revision" not in state
+            and "feedback" in state
+            and "days" not in draft
+            and "updates" in draft
+        ):
+            draft = domain.restore_generation(draft, state["draft"], state["trip"]["duration"])
         return {"draft": draft, "attempt": attempt, "issue": ""}
     except ValueError as exc:
         return {"draft": None, "attempt": attempt, "issue": str(exc)[:450]}
@@ -95,6 +197,9 @@ def rules(state: PlanningState, runtime: Runtime):
     team = runtime.context
     try:
         proposal = domain.review(state["draft"], state)
+        constraints.validate(proposal, state)
+        if team.recall:
+            constraints.diet_reminder(proposal, team.recall.hints)
         team.report(
             "rules",
             "done",
@@ -116,14 +221,63 @@ def weather_review(state: PlanningState, runtime: Runtime):
     if exposed:
         affected = "、".join(f"第{item['day']}天" for item in exposed)
         team.report("weather", "warning", f"{affected}有受天气影响的露天项目，请核对备选方案")
+    checks = dict(
+        proposal["checks"],
+        weather_exposure=exposed,
+        weather_alternatives=weather.alternatives(proposal["days"], state["weather_guide"]),
+    )
+    repeated = [
+        f"第{item['day']}天的{place}"
+        for item in checks["weather_alternatives"]
+        for place in item["also_scheduled"]
+    ]
+    if repeated:
+        checks["items"] = [
+            *checks["items"],
+            dict(
+                id="backup_overlap",
+                status="unverified",
+                label="备选与主行程有相同地点",
+                detail="、".join(repeated)
+                + "也出现在备选里。启用备选时请合并参观时段，或另选室内地点。",
+            ),
+        ]
+    if any(item["level"] == "alert" for item in exposed):
+        checks["items"] = [
+            *checks["items"],
+            dict(
+                id="weather_alert",
+                status="unverified",
+                label="天气影响待确认",
+                detail="天气风险较高，当天请先确认预报和场馆状态。风险持续时采用室内备选或取消露天活动。",
+            ),
+        ]
     return {
-        "proposal": dict(proposal, checks=dict(proposal["checks"], weather_exposure=exposed)),
+        "proposal": dict(proposal, checks=checks),
         "outdoor_places": places,
     }
 
 
+def venue_review(state: PlanningState, runtime: Runtime):
+    team = runtime.context
+    proposal = state["proposal"]
+    checks = dict(proposal["checks"], items=proposal["checks"]["items"].copy())
+    result = dict(proposal, checks=checks)
+    try:
+        conflicts = venues.check(result, state, team.city)
+    except ValueError as exc:
+        return {"issue": str(exc)[:450]}
+    if conflicts:
+        team.report("venues", "warning", "。".join(conflicts))
+    if team.city.issue and team.city.key:
+        team.report("venues", "warning", team.city.issue)
+    if not conflicts:
+        team.report("venues", "done", "已比对收录的闭馆公告，实际开放与预约仍需核实")
+    return {"proposal": result}
+
+
 def audit(state: PlanningState, runtime: Runtime):
-    context = select(state, "trip", "revision", "current_days", "weather", "weather_guide", "proposal")
+    context = scoped(state, "reviewer")
     try:
         runtime.context.audit(context)
         return {}
@@ -132,7 +286,7 @@ def audit(state: PlanningState, runtime: Runtime):
 
 
 def repair(state: PlanningState, runtime: Runtime):
-    issue = state["issue"]
+    issue = constraints.feedback(state["draft"], state, state["issue"])
     runtime.context.report("supervisor", "warning", "需要修正 · " + issue)
     if state["attempt"] >= 2:
         raise GatewayError("两次规划均未通过审查：" + issue)
@@ -142,6 +296,22 @@ def repair(state: PlanningState, runtime: Runtime):
 def finish(state: PlanningState, runtime: Runtime):
     result = runtime.context.finish(state)
     return {"result": result}
+
+
+def generation_research(supervisor_type, specialists):
+    """Research starts as soon as the forecast arrives, independently of the needs summary."""
+    research = StateGraph(
+        PlanningState, context_schema=supervisor_type, output_schema=ResearchResult
+    )
+    research.add_node(weather_analysis)
+    research.add_node(generation_dispatch)
+    research.add_edge(START, "weather_analysis")
+    research.add_edge("weather_analysis", "generation_dispatch")
+    research.add_conditional_edges("generation_dispatch", lambda s: s["roles"], list(specialists))
+    for role in specialists:
+        research.add_node(role, specialist(role))
+        research.add_edge(role, END)
+    return research.compile(name="generation_research")
 
 
 def build_workflow(supervisor_type, specialists):
@@ -154,6 +324,7 @@ def build_workflow(supervisor_type, specialists):
         compose,
         rules,
         weather_review,
+        venue_review,
         audit,
         repair,
         finish,
@@ -161,11 +332,16 @@ def build_workflow(supervisor_type, specialists):
         graph.add_node(node)
     graph.add_edge(START, "prepare")
     graph.add_edge("prepare", "needs")
-    graph.add_edge("prepare", "weather_analysis")
+    graph.add_node("research", generation_research(supervisor_type, specialists))
+    graph.add_conditional_edges(
+        "prepare",
+        lambda s: "weather_analysis" if "revision" in s else "research",
+        ["weather_analysis", "research"],
+    )
+    graph.add_edge(["needs", "research"], "compose")
     graph.add_edge(["needs", "weather_analysis"], "dispatch")
 
-    # All selected roles finish in the same superstep. Their keyed updates merge
-    # before compose runs once. A simple revision can skip every specialist.
+    # Revision roles depend on the needs analysis. A timing-only edit skips all specialists.
     for role in specialists:
         graph.add_node(role, specialist(role))
         graph.add_edge(role, "compose")
@@ -176,7 +352,8 @@ def build_workflow(supervisor_type, specialists):
     for source, target in (
         ("compose", "rules"),
         ("rules", "weather_review"),
-        ("weather_review", "audit"),
+        ("weather_review", "venue_review"),
+        ("venue_review", "audit"),
         ("audit", "finish"),
     ):
         graph.add_conditional_edges(

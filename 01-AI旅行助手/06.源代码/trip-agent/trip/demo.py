@@ -27,8 +27,9 @@ def sample():
 def change(state):
     instruction = state["revision"]["instruction"]
     updates = []
+    originals = {day["day"]: day for day in state["current_days"]}
     for n in state["revision"]["allowed_days"]:
-        day = deepcopy(state["current_days"][n - 1])
+        day = deepcopy(originals[n])
         activities = day["activities"]
         if re.search("晚点|晚起|晚出发|轻松|不早起", instruction):
             first = activities[0]
@@ -39,8 +40,14 @@ def change(state):
                     stop = min(stop, clock(meal["time"]))
             new_start = min(start + 60, stop - 30)
             if new_start > start:
-                first["time"] = f"{new_start//60:02d}:{new_start%60:02d}"
+                first["time"] = f"{new_start // 60:02d}:{new_start % 60:02d}"
                 first["duration_minutes"] = min(first["duration_minutes"], stop - new_start)
+                day["title"] = re.sub("早起打卡|清晨出发|早起出发", "悠闲游览", day["title"])
+                first["description"] = (
+                    "出发时间已推迟，游览约"
+                    + str(first["duration_minutes"])
+                    + "分钟，请重新核对开放时间和接驳。"
+                )
         if re.search("少走|减少步行|减少活动|轻松|少安排", instruction) and len(activities) > 1:
             activities.pop()
         if re.search("省钱|降低预算|便宜|减少预算", instruction):
@@ -48,12 +55,12 @@ def change(state):
             day["transport_plan"] = "改乘公交或地铁，优先使用公共交通"
         if "博物馆" in instruction and not any("博物馆" in a["place"] for a in activities):
             activities[0].update(
-                place="成都博物馆",
+                place=state["trip"]["destination"].removesuffix("市") + "博物馆",
                 category="博物馆",
                 description="参观展览，需核对预约与开放时间",
                 cost=0,
             )
-        if day != state["current_days"][n - 1]:
+        if day != originals[n]:
             updates.append(day)
     if not updates:
         raise ValueError("示例可尝试晚点出发、减少步行、降低预算或增加博物馆")

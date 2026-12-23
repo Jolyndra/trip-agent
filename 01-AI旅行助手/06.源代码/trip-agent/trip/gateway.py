@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -26,6 +27,10 @@ class BadAnswer(ValueError):
 
 def valid_key(value):
     return 0 < len(value) < 1024 and value.isascii() and value.isprintable() and " " not in value
+
+
+def valid_amap_key(value):
+    return bool(re.fullmatch(r"[0-9A-Za-z]{32}", value))
 
 
 def secret(kind="modelflare"):
@@ -99,8 +104,10 @@ class Gateway:
         self.calls = 0
         self.lock = threading.Lock()
         self.deadline = time.monotonic() + time_limit("TRIP_AGENT_MODEL_BUDGET", 280, 300)
-        self.timeout = time_limit("TRIP_AGENT_MODEL_TIMEOUT", 110, 300)
-        self.usage = dict(input_tokens=0, output_tokens=0, cached_tokens=0, reported_calls=0, retries=0)
+        self.timeout = time_limit("TRIP_AGENT_MODEL_TIMEOUT", 155, 300)
+        self.usage = dict(
+            input_tokens=0, output_tokens=0, cached_tokens=0, reported_calls=0, retries=0
+        )
 
     def _record_usage(self, usage):
         if not isinstance(usage, dict):
@@ -183,7 +190,9 @@ class Gateway:
             if not tools or not isinstance(calls, list) or len(calls) > 2:
                 raise BadAnswer("工具调用次数超限")
             allowed = {tool["function"]["name"] for tool in tools}
-            messages.append({"role": "assistant", "content": message.get("content"), "tool_calls": calls})
+            messages.append(
+                {"role": "assistant", "content": message.get("content"), "tool_calls": calls}
+            )
             for call in calls:
                 if (
                     not isinstance(call, dict)
@@ -196,6 +205,8 @@ class Gateway:
                 if not isinstance(name, str) or name not in allowed:
                     raise BadAnswer("不允许使用该工具")
                 data = execute(name, parse_object(function.get("arguments")))
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": compact(data)})
+                messages.append(
+                    {"role": "tool", "tool_call_id": call["id"], "content": compact(data)}
+                )
             message = self.complete(messages)
         return parse_object(message.get("content"))

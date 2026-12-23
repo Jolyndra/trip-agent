@@ -18,7 +18,7 @@ except ModuleNotFoundError as exc:
         ) from None
     raise
 from trip.demo import Demo, sample
-from trip.gateway import Gateway, GatewayError, MODEL, REPO, ROOT, compact, secret
+from trip.gateway import MODEL, REPO, ROOT, Gateway, GatewayError, compact, secret, valid_amap_key
 from trip.memory import Conflict, MemoryManager, Unavailable
 from trip.tools import route, weather
 from trip.weather import guidance
@@ -36,8 +36,10 @@ RECENT = {}
 def reserve(path, client):
     """Separate the planner from cheap UI calls and expire unused client buckets."""
     category = {
-        "/api/trips/generate": "generate", "/api/trips/revise": "revise",
-        "/api/map/day": "map", "/api/weather/forecast": "weather",
+        "/api/trips/generate": "generate",
+        "/api/trips/revise": "revise",
+        "/api/map/day": "map",
+        "/api/weather/forecast": "weather",
     }.get(path, "demo")
     slot = MODEL_SLOTS if category in ("generate", "revise") else AUX_SLOTS
     with LOCK:
@@ -116,13 +118,19 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/health":
+            amap = secret("amap")
             self.reply(
                 200,
                 dict(
                     ready=bool(secret()),
                     provider="Modelflare",
                     model=MODEL,
-                    amap=bool(secret("amap")),
+                    amap=valid_amap_key(amap),
+                    amap_status="configured"
+                    if valid_amap_key(amap)
+                    else "invalid_format"
+                    if amap
+                    else "missing",
                     architecture="supervisor",
                     workflow="langgraph",
                     weather="Open-Meteo",
@@ -164,7 +172,9 @@ class Handler(SimpleHTTPRequestHandler):
                 client = self.client_address[0]
             slot, code = reserve(self.path, client)
             if slot is None:
-                message = "请求过于频繁，请稍后再试" if code == 429 else "正在处理其他行程，请稍后重试"
+                message = (
+                    "请求过于频繁，请稍后再试" if code == 429 else "正在处理其他行程，请稍后重试"
+                )
                 return self.reply(code, {"error": message})
         try:
             self.process(data)

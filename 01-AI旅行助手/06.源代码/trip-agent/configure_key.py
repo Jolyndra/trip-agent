@@ -7,10 +7,14 @@ import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from trip.gateway import REPO, valid_key
+from trip.gateway import REPO, valid_amap_key, valid_key
 
 
 def save_key(provider, value):
+    if provider not in ("amap", "modelflare"):
+        raise ValueError("不支持的服务")
+    if provider == "amap" and not valid_amap_key(value):
+        raise ValueError("请粘贴高德 Web 服务的 32 位 Key，检查是否误填了应用名、引号或安全密钥。")
     directory = (Path.home() / ".trip-agent").resolve()
     if directory.is_relative_to(REPO) or not valid_key(value):
         raise ValueError("路径或密钥格式错误，密钥必须为单行且不含空格。")
@@ -34,7 +38,9 @@ if __name__ == "__main__":
     if not sys.stdin.isatty():
         sys.exit("请从本机交互式终端运行，避免在命令历史中留下密钥。")
     try:
-        path = save_key(provider, getpass.getpass(f"输入 {provider} API Key（不显示内容）> ").strip())
+        path = save_key(
+            provider, getpass.getpass(f"输入 {provider} API Key（不显示内容）> ").strip()
+        )
     except (ValueError, OSError) as error:
         sys.exit(str(error))
     print("已保存到 " + str(path) + "，刷新页面即可使用。" if path else "已取消。")

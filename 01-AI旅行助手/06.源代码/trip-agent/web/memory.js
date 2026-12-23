@@ -17,10 +17,7 @@ const tripMemory = (() => {
     return id;
   }
 
-  function active() {
-    try { return localStorage.getItem(enabledKey) === '1' ? identity() : null; }
-    catch { return null; }
-  }
+  const active = activeTripProfile;
 
   function options() {
     const key = $('memory-key').value;

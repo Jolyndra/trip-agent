@@ -1,17 +1,34 @@
 """Narrow tool interfaces. The model cannot choose hosts, credentials, cities or dates."""
 
 import math
+import re
 import threading
 import time
+from itertools import pairwise
 from urllib.parse import urlencode
 from urllib.request import Request
 
 from .domain import parse_date, rows, text, today
-from .gateway import GatewayError, read_json, secret
+from .gateway import GatewayError, read_json, secret, valid_amap_key
 from .weather import DAILY, unpack_daily
 
 _CACHE = {}
 _LOCK = threading.Lock()
+_AMAP_LOCK = threading.Lock()
+_AMAP_NEXT = {}
+
+
+def amap_get(kind, url, **params):
+    # Space departures independently for the two Web Service APIs, across all HTTP workers.
+    with _AMAP_LOCK:
+        now = time.monotonic()
+        when = max(now, _AMAP_NEXT.get(kind, 0))
+        _AMAP_NEXT[kind] = when + 0.35
+    if when > now:
+        time.sleep(when - now)
+    return get(url, **params)
+
+
 # WGS84 example locations from the original Chengdu demo.
 CHENGDU = {
     "人民公园": (30.6614, 104.0574),
@@ -72,7 +89,11 @@ def weather(trip):
             _CACHE[city] = time.monotonic(), days
     selected = {k: v for k, v in days.items() if start.isoformat() <= k <= end.isoformat()}
     status = (
-        "ok" if len(selected) == (end - start).days + 1 else "partial" if selected else "out_of_range"
+        "ok"
+        if len(selected) == (end - start).days + 1
+        else "partial"
+        if selected
+        else "out_of_range"
     )
     return dict(result, status=status, days=selected)
 
@@ -94,8 +115,16 @@ def function(name, description, **args):
 
 
 class CityTools:
-    def __init__(self, city, report):
-        self.key, self.city, self.report = secret("amap"), city, report
+    def __init__(self, city, report, enabled=True):
+        key = secret("amap") if enabled else ""
+        self.key, self.city, self.report = key if valid_amap_key(key) else "", city, report
+        self.issue = "高德密钥格式异常，地点与时间需另行核实" if key and not self.key else ""
+        self._lock = threading.Lock()
+        self._cache = {}
+        self._known = {}
+        self._blocked = set()
+        self.counts = {"search": 0, "walk": 0, "cache_hits": 0}
+        self._lookups = set()
 
     def schemas(self, role):
         tools = []
@@ -118,21 +147,81 @@ class CityTools:
             )
         return tools
 
+    def _fetch(self, kind, url, **params):
+        # A per-run cache prevents repeated POI/route charges without retaining trip history.
+        cache_key = (kind, tuple(sorted(params.items())))
+        with self._lock:
+            if cache_key in self._cache:
+                self.counts["cache_hits"] += 1
+                return self._cache[cache_key]
+            if kind in self._blocked or self.counts[kind] >= {"search": 6, "walk": 2}[kind]:
+                raise ValueError("本次高德查询额度已用完")
+            self.counts[kind] += 1
+            try:
+                result = amap_get(kind, url, key=self.key, **params)
+            except OSError:
+                self._blocked.add(kind)
+                self.issue = "高德服务未连接，相关地点信息待核实"
+                raise
+            if result.get("status", "1") != "1":
+                self._blocked.add(kind)
+                self.issue = {
+                    "10001": "高德密钥认证失败（10001），请检查 Web 服务 Key",
+                    "10003": "高德查询额度已用完",
+                    "10009": "高德密钥与接口平台不匹配",
+                }.get(result.get("infocode"), "高德服务未返回可用结果")
+                raise ValueError("高德服务暂不可用")
+            self._cache[cache_key] = result
+            return result
+
     def _search(self, keyword, role=None):
         args = dict(
-            key=self.key,
             keywords=text(keyword, 40, "关键词"),
-            city=self.city,
-            citylimit="true",
-            offset=4,
-            extensions="base",
+            region=self.city,
+            city_limit="true",
+            page_size=4,
+            show_fields="business",
         )
         if role:
             args["types"] = POI_TYPES[role]
-        response = get("https://restapi.amap.com/v3/place/text", **args)
+        response = self._fetch("search", "https://restapi.amap.com/v5/place/text", **args)
         if response.get("status") != "1":
             raise ValueError("地点服务暂不可用")
-        return response["pois"][:4]
+        places = response["pois"][:4]
+        for poi in places:
+            if isinstance(poi, dict) and isinstance(poi.get("name"), str):
+                with self._lock:
+                    self._known[poi["name"]] = poi.get("business")
+        return places
+
+    def hours(self, place, date):
+        """Only use exact matches. Today's opening hours are never projected to a future date."""
+        if not self.key or not re.search(
+            "馆|基地|乐园|公园|寺|景区|故居|动物园|遗址|宫|院|塔", place
+        ):
+            return None
+        if (
+            place not in self._known
+            and place not in self._lookups
+            and len(self._lookups) < 3
+            and len(place) <= 40
+        ):
+            self._lookups.add(place)
+            try:
+                self._search(place)
+            except LOOKUP_ERROR:
+                return None
+        business = self._known.get(place)
+        if not isinstance(business, dict):
+            return None
+        current = date == today().isoformat()
+        raw = business.get("opentime_today") if current else business.get("opentime_week")
+        if isinstance(raw, str) and raw.strip() and raw.strip() not in ("[]", "暂无"):
+            prefix = "今日营业时间" if current else "常规营业时间"
+            return dict(
+                source="高德地图", status="reference", hours=prefix + " " + raw.strip()[:180]
+            )
+        return None
 
     def call(self, role, name, args):
         if name not in {tool["function"]["name"] for tool in self.schemas(role)}:
@@ -148,9 +237,9 @@ class CityTools:
                 }
             else:
                 a, b = (self._search(args[key])[0] for key in ("start", "end"))
-                walk = get(
+                walk = self._fetch(
+                    "walk",
                     "https://restapi.amap.com/v5/direction/walking",
-                    key=self.key,
                     origin=a["location"],
                     destination=b["location"],
                     show_fields="cost",
@@ -162,7 +251,12 @@ class CityTools:
                     "meters": int(path["distance"]),
                     "seconds": int(path["cost"]["duration"]),
                 }
-            self.report(role, "tool", "已查询高德地点" if name == "find_places" else "已查询高德步行路线")
+            if name == "find_places" and not result["places"]:
+                self.report(role, "warning", "高德地点没有匹配项，请核实")
+                return {"status": "empty", "source": "高德地图", "places": []}
+            self.report(
+                role, "tool", "已查询高德地点" if name == "find_places" else "已查询高德步行路线"
+            )
             return dict(result, source="高德地图")
         except LOOKUP_ERROR:
             self.report(role, "warning", "高德查询未完成，采用待核实建议")
@@ -193,12 +287,17 @@ def route(data, gateway_factory):
         except (ValueError, TypeError, KeyError, OverflowError):
             raise GatewayError("无法确认这些地点的坐标，请核对地点名称") from None
         source = "模型估算坐标"
-    for (y, x), (lat, lon) in zip(coords, coords[1:]):
+    for (y, x), (lat, lon) in pairwise(coords):
         if math.hypot(lat - y, (lon - x) * math.cos(math.radians(lat))) * 111 > 100:
             raise ValueError("地点相距过远，请核对地点后重试")
-    points = [dict(name=n, lat=y, lon=x) for n, (y, x) in zip(places, coords)]
+    points = [dict(name=n, lat=y, lon=x) for n, (y, x) in zip(places, coords, strict=True)]
     result = dict(
-        points=points, path=coords, source=source, kind="sequence", distance_km=None, duration_min=None
+        points=points,
+        path=coords,
+        source=source,
+        kind="sequence",
+        distance_km=None,
+        duration_min=None,
     )
     if len(coords) > 1:
         pairs = ";".join(f"{x:.6f},{y:.6f}" for y, x in coords)

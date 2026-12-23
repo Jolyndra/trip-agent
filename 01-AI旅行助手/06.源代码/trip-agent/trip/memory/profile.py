@@ -17,7 +17,11 @@ FIELDS = {
         ("民宿", "经济型酒店", "三星级酒店", "四星级酒店", "五星级酒店", "青旅"),
         ("hotel",),
     ),
-    "local": ("市内交通", ("地铁", "公交", "公共交通", "打车", "自驾"), ("transport", "hotel", "sights")),
+    "local": (
+        "市内交通",
+        ("地铁", "公交", "公共交通", "打车", "自驾"),
+        ("transport", "hotel", "sights"),
+    ),
     "intercity": ("城际交通", ("高铁", "火车", "飞机"), ("transport",)),
 }
 TOPICS = {
@@ -30,7 +34,11 @@ TOPICS = {
     "history": ("历史人文", "历史人文|人文历史|古迹"),
 }
 for key, (label, _) in TOPICS.items():
-    FIELDS[key] = (label, ("喜欢", "不喜欢"), ("sights", "food") if key == "cuisine" else ("sights",))
+    FIELDS[key] = (
+        label,
+        ("喜欢", "不喜欢"),
+        ("sights", "food") if key == "cuisine" else ("sights",),
+    )
 
 TEMPORARY = re.compile(
     r"下雨|下雪|雨天|雪天|高温|大风|雷暴|暴雨|雾天|天气|天冷|天热|"
@@ -42,7 +50,9 @@ OTHER = re.compile(
 )
 HABIT = re.compile(r"平时|平常|一向|一直|通常|习惯|每次|长期|以后|今后|记住|常常|一般|每逢")
 LIKE = re.compile(r"喜欢|偏好|爱好?|钟爱|首选|优先|倾向|更愿意")
-NEGATIVE = re.compile(r"不(?:太|再|怎么)?(?:喜欢|爱|想|要|偏好|坐|住|去|逛)|不考虑|别去|讨厌|避免|拒绝")
+NEGATIVE = re.compile(
+    r"不(?:太|再|怎么)?(?:喜欢|爱|想|要|偏好|坐|住|去|逛)|不考虑|别去|讨厌|避免|拒绝"
+)
 IGNORE = re.compile(
     r"不(?:要|用)?记住|别记|不(?:要|用)保存|假如|如果|假设|例如|比如|是否|不是|并非|曾经|以前|不代表"
 )
@@ -57,7 +67,12 @@ MENTIONS = {
     "spice": r"辣|清淡",
     "diet": r"素食|吃素|纯素|吃肉|荤食|荤菜",
     "seafood": r"海鲜|海产品",
-    "hotel": r"酒店|住宿|民宿|宾馆|青旅|[三四五345]星|旅舍",
+    # Counting nights or including a hotel in the budget does not set a hotel class.
+    "hotel": (
+        r"民宿|青旅|[三四五345]星|旅舍|经济型|豪华|舒适型|快捷酒店|精品酒店|高档|连锁酒店|"
+        r"(?:住宿|酒店|宾馆)(?:标准|档次|星级|不变|保持|照旧|随意|不限|便宜|从简|越便宜)|"
+        r"(?:不住|不要|保留|不换|别换|不改|换家|换个|不安排|无需|便宜的?)(?:酒店|住宿|宾馆)"
+    ),
     "local": r"地铁|公交|公共交通|打车|自驾|出租车|网约车",
     "intercity": r"高铁|火车|飞机|航班",
     **{key: pattern for key, (_, pattern) in TOPICS.items()},
@@ -169,7 +184,7 @@ def extract(text):
 
 def retrieve(items, trip, instruction):
     """Suppress old defaults when the active trip mentions the same subject."""
-    request = normalize(" ".join([trip["preferences"], trip["custom_requirements"], instruction]))
+    request = normalize("。".join([trip["preferences"], trip["custom_requirements"], instruction]))
     return {
         key: item["value"]
         for key, item in items.items()

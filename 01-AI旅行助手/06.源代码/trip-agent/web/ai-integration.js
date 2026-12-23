@@ -32,7 +32,9 @@ function updateWeatherCard(trip) {
     if (value.low != null || value.high != null) add('span', (value.low ?? '—') + ' 至 ' + (value.high ?? '—') + ' °C');
     if (value.rain != null) add('span', '降水概率 ' + value.rain + '%');
     if (value.wind != null) add('span', '最大风速 ' + value.wind + ' km/h');
-    add('small', 'Open-Meteo · 出发前请复查');
+    add('small', guide.level === 'alert'
+      ? 'Open-Meteo · 风险等级由系统估算，官方预警请查当地气象部门'
+      : 'Open-Meteo · 出发前请复查');
     const impacts = trip.outdoor_places?.[day.day];
     const extra = guide.factors.filter(f => f !== guide.label);
     add('p', (extra.length ? extra.join('、') + '。' : '') + guide.advice, 'weather-advice');
@@ -104,7 +106,7 @@ function fieldText(day, field) {
 }
 
 function fieldDiff(before, result) {
-  return result.changes.map(({day, fields}) => {
+  return (result.changes || []).map(({day, fields}) => {
     const original = before.days[day - 1], next = result.days[day - 1];
     const rows = fields.map(({field,label}) => `<div class="preview-field"><h6>${esc(label)}</h6>
       <div class="preview-columns">
@@ -128,9 +130,15 @@ function describeRun(result) {
       title.textContent += ' · ' + (u.input_tokens + u.output_tokens).toLocaleString() + ' tokens';
       if (u.reported_calls < result.calls) title.textContent += '（部分请求）';
     }
+    if (u?.retries) title.textContent += ' · ' + u.retries + ' 次重试';
+    const amap = result.amap_usage;
+    if (amap?.search || amap?.walk) {
+      title.textContent += ' · 高德地点 ' + amap.search + ' 次，步行 ' + amap.walk + ' 次';
+      if (amap.cache_hits) title.textContent += '，缓存命中 ' + amap.cache_hits + ' 次';
+    }
   }
   details.append(title);
-  for (const item of result.trace.filter(step => step.status !== 'active')) {
+  for (const item of (result.trace || []).filter(step => step.status !== 'active')) {
     const row = document.createElement('div');
     row.className = 'agent-' + item.status;
     const name = document.createElement('strong');
@@ -412,7 +420,7 @@ async function checkProvider() {
     dot.className = 'status-dot' + (state.ready ? '' : ' status-off');
     tag.replaceChildren(dot, state.ready ? state.model + ' · 已配置' : '本地示例可用');
     document.querySelector('.form-footnote').textContent = state.ready
-      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : '地点待核实') + ' · 价格为估算'
+      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : state.amap_status === 'invalid_format' ? '高德密钥格式需检查' : '地点待核实') + ' · 价格为估算'
       : '生成新行程需配置 Modelflare 密钥，可先尝试完整示例。';
   } catch { tag.textContent = '请检查本地服务'; }
 }

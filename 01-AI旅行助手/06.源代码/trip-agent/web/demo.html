@@ -77,14 +77,18 @@
           </div>
         </form>
         <div class="examples" id="examples" aria-label="示例输入">
-          <span class="examples-label">不会写？点一个试试</span>
+          <span class="examples-label">点选示例填入上方</span>
           <button type="button" data-wish="我想从上海去成都玩3天，2个人，预算5000，不想早起，喜欢美食和 Citywalk">上海 → 成都 · 3天 · 5000</button>
           <button type="button" data-wish="从上海去杭州玩2天，1个人，预算2500，慢节奏，喜欢自然风光">上海 → 杭州 · 2天 · 2500</button>
           <button type="button" data-wish="从上海去北京玩4天，2个人，预算10000，带爸妈，每天最多3个景点">北京 · 4天 · 带爸妈</button>
           <button type="button" data-wish="从上海去西安玩3天，2个人，预算6000，美食优先，喜欢博物馆">西安 · 3天 · 美食 + 博物馆</button>
         </div>
       </div>
-      <p class="hero-footnote">配置密钥后，在线生成会多次调用模型并按量计费。<button type="button" class="sample-only" id="sample-only">只看本地样例</button></p>
+      <div class="hero-footnote">
+        <span>配置密钥后，在线生成会多次调用模型并按量计费。</span>
+        <button type="button" class="sample-only" id="sample-only">只看本地样例</button>
+        <label id="profile-option" hidden><input type="checkbox" id="use-profile"> 本次在线生成时使用工作台记忆，将相关偏好发给模型并学习新偏好</label>
+      </div>
     </section>
 
     <section class="workspace" id="workspace" hidden aria-live="polite">
@@ -106,6 +110,7 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p style="color:#fff;text-align:center;padding:20px">这个演示需要启用 JavaScript。</p></noscript>
   <script src="/api.js" defer></script>
-  <script src="/demo.js?v=3" defer></script>
+  <script src="/wish.js" defer></script>
+  <script src="/demo.js?v=4" defer></script>
 </body>
 </html>

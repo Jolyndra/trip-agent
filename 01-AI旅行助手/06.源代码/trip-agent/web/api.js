@@ -10,6 +10,14 @@ const tripClientId = (() => {
   } catch { return crypto.randomUUID(); }
 })();
 
+function activeTripProfile() {
+  try {
+    if (localStorage.getItem('trip-agent-memory-on') !== '1') return null;
+    const id = localStorage.getItem('trip-agent-profile-id');
+    return /^[a-f0-9]{32}$/.test(id || '') ? id : null;
+  } catch { return null; }
+}
+
 async function apiPost(path, body, progress, profile = null) {
   let response;
   try {
@@ -54,6 +62,7 @@ function runFields(result) {
   return {
     trace:result.trace, model:result.model, calls:result.calls,
     checks:result.checks, elapsed_s:result.elapsed_s, usage:result.usage,
+    amap_usage:result.amap_usage, summary:result.summary,
     weather:result.weather, weather_guide:result.weather_guide, outdoor_places:result.outdoor_places,
     weather_checked_at:Date.now(), weather_error:''
   };

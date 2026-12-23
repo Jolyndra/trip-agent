@@ -5,12 +5,15 @@
 | 文件 | 职责 |
 | --- | --- |
 | server.py | 本机 HTTP、静态网页、同源检查、限流、JSON 和逐行进度 |
-| trip/workflow.py | LangGraph 状态、并行分工和汇总、条件路由、天气复核与有界返工 |
+| trip/workflow.py | LangGraph 状态、新建研究子图、修改分工、条件路由、复核与有界返工 |
 | trip/agents.py | 每次请求的 Supervisor、模型提示、工具调用、记忆读取和提交 |
 | trip/weather.py | 天气字段解析、逐日影响分析、露天活动识别和备选方案检查 |
+| trip/constraints.py | 单日时间调整、必留地点、分项预算建议、活动空档和偏好提醒 |
+| trip/venues.py | 有日期范围的闭馆公告、可选的高德营业时间参考 |
 | trip/memory/ | MemoryManager 组织读取与提交，profile.py 提取和筛选偏好，store.py 管理 SQLite 事务 |
 | web/memory.js | 匿名画像、记忆开关、查看与编辑、修改确认与撤销 |
 | web/api.js | 两个网页共用的请求、逐行进度、匿名限流标识与协作统计 |
+| web/wish.js | 一句话入口的本地日期、预算、人数和城市解析 |
 | web/demo.html、demo.js、demo.css、demo-sample.json | 一句话输入、本地解析、示例、预算环图、分享及保存到工作台 |
 | trip/gateway.py | 外部密钥、Modelflare 请求、JSON 解析及工具返回 |
 | trip/tools.py | 天气缓存、高德地点与步行查询、地图定位及 OSRM |
@@ -48,7 +51,9 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ## 工作流与天气
 
-健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用一个编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。专业角色用不同的键并行写入 advice，统一合并后才开始规划。规则校验、天气复核、模型审查共用一次返工机会。修改预览与用户确认沿用前端交互，图不持久化原始对话。
+健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要和天气及专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。规则校验、天气复核、场馆核对、模型审查共用一次返工机会。图不持久化原始对话。
+
+请求成功时会返回 `elapsed_s`、`calls`、`usage` 和 `amap_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行和缓存命中次数。服务端不根据 token 猜测账单。
 
 返回 weather 为原始逐日预报，weather_guide 为日期到建议的映射，outdoor_places 为按天编号的露天地点索引。日期状态 level 可取 unknown、normal、caution 或 alert。checks.weather_exposure 列出本次规划受天气影响的地点。每日可选 weather_backup 字符串在修改预览、每日卡片和导出中展示。规则阈值及限制见[系统架构](../../04.架构设计/系统架构.md)。
 
@@ -68,4 +73,6 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 & "$HOME\.trip-agent\venv\Scripts\python.exe" -B -X utf8 -m unittest discover -s tests -v
 ```
 
-测试使用本地 HTTP 端口与模拟上游，不消耗模型额度。需要在线验证时先配置密钥，再新建一个短途行程并查看「协作记录」的模型名称和调用次数。详情见[部署说明](../../07.部署文件/部署说明.md)。
+测试使用本地 HTTP 端口与模拟上游，不消耗模型额度。可另外用 Node.js 18+ 执行 `node --test tests/test_wish.js`，覆盖中文天数、跨年日期和不合法输入。网页运行本身不需要 Node.js。
+
+需要在线验证时先配置密钥，再新建短途行程并查看「协作记录」的模型名、调用次数和耗时。详情见[部署说明](../../07.部署文件/部署说明.md)。
