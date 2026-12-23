@@ -1,8 +1,6 @@
 """Dated closures and optional venue hours. Unknown availability never implies admission."""
 
-from datetime import timedelta
-
-from .domain import parse_date
+from datetime import date as calendar_date, timedelta
 
 # Record authoritative notices with finite dates. General business hours cannot override these.
 NOTICES = (
@@ -26,17 +24,15 @@ def notices(trip):
     ]
 
 
-def check(proposal, state, city):
-    """Block known closures in new activity lists. Preserve locked originals with a warning."""
-    trip = state["trip"]
-    start = parse_date(trip["start_date"])
+def screen(days, trip, changed_days):
+    """Block known closures before resolving candidate names. Do not edit locked originals."""
+    start = calendar_date.fromisoformat(trip["start_date"])
     rules = notices(trip)
     references = []
-    closed = []
-    for day in proposal["days"]:
+    for day in days:
         n = day["day"]
         date = (start + timedelta(days=n - 1)).isoformat()
-        changed = n in proposal["changed_days"]
+        changed = n in changed_days
         for activity in day["activities"]:
             place = activity["place"]
             for rule in rules:
@@ -44,7 +40,6 @@ def check(proposal, state, city):
                     note = f"第{n}天 {place} 在 {date} 处于公告闭馆期"
                     if changed:
                         raise ValueError(note + "，请改用其他地点")
-                    closed.append(note)
                     references.append(
                         dict(day=n, place=place, date=date, source=rule["source"], status="closed")
                     )
@@ -53,6 +48,18 @@ def check(proposal, state, city):
             for rule in rules
         ):
             raise ValueError(f"第{n}天天气备选涉及闭馆场馆，请重新选择")
+    return references
+
+
+def check(proposal, state, city):
+    start = calendar_date.fromisoformat(state["trip"]["start_date"])
+    checks = proposal["checks"]
+    references = list(checks.get("venue_references", []))
+    closed = [
+        f"第{r['day']}天 {r['place']} 在 {r['date']} 处于公告闭馆期"
+        for r in references
+        if r["status"] == "closed"
+    ]
     # Do not send private descriptions, profiles, dates or the trip to the provider.
     if city.key:
         for day in proposal["days"]:
@@ -66,7 +73,6 @@ def check(proposal, state, city):
                         dict(day=day["day"], date=date, place=activity["place"], **info)
                     )
 
-    checks = proposal["checks"]
     checks["venue_references"] = references
     if closed:
         checks["items"].append(

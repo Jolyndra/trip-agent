@@ -72,10 +72,10 @@ class TravelRules(unittest.TestCase):
                 domain.clean_day(invalid, 1, 3)
 
     def test_budget_and_previous_cap(self):
-        self.assertEqual(domain.total(self.days), 4200)
+        self.assertEqual(domain.total(self.days), 4180)
         with self.assertRaisesRegex(ValueError, "超过预算"):
             domain.review(
-                dict(days=self.days, summary="超出"), {"trip": self.trip | {"budget": 4199}}
+                dict(days=self.days, summary="超出"), {"trip": self.trip | {"budget": 4179}}
             )
         limits = domain.scope(dict(instruction="第二天晚出发，费用不能增加"), self.trip)
         state = dict(trip=self.trip, current_days=self.days, revision=limits)
@@ -115,7 +115,7 @@ class TravelRules(unittest.TestCase):
         trip = self.trip | dict(duration=1, end_date=self.trip["start_date"], origin="成都")
         day = self.days[2] | dict(day=1, travel_legs=[])
         answer = domain.review(dict(days=[day], summary="同城"), {"trip": trip})
-        self.assertEqual(answer["checks"]["estimated_cost"], 340)
+        self.assertEqual(answer["checks"]["estimated_cost"], 320)
 
 
 class Collaboration(unittest.TestCase):
@@ -175,7 +175,7 @@ class Collaboration(unittest.TestCase):
                 result = dict(summary="生成完成", days=Demo().days)
             else:
                 self.assertEqual(role, "行程审查")
-                self.assertEqual(context["proposal"]["checks"]["estimated_cost"], 4200)
+                self.assertEqual(context["proposal"]["checks"]["estimated_cost"], 4180)
                 result = dict(ok=True, note="可行")
             return message(content=json.dumps(result))
 
@@ -244,7 +244,7 @@ class Collaboration(unittest.TestCase):
         with patch("trip.gateway.read_json", side_effect=AssertionError):
             result = Supervisor(Demo(), forecast=wet).run(sample())
             self.assertEqual(result["calls"], 0)
-            self.assertEqual(result["checks"]["estimated_cost"], 4200)
+            self.assertEqual(result["checks"]["estimated_cost"], 4180)
 
 
 class ProviderTests(unittest.TestCase):
@@ -339,7 +339,7 @@ class ProviderTests(unittest.TestCase):
         with patch.dict(tools._CACHE, {}, clear=True):
             self.assertEqual(tools.weather(sample())["status"], "unavailable")
         result = tools.route(
-            {"destination": "成都", "activities": Demo().days[0]["activities"]}, None
+            {"destination": "成都", "activities": Demo().days[0]["activities"]}
         )
         self.assertEqual(result["kind"], "sequence")
         self.assertEqual(len(result["points"]), 2)

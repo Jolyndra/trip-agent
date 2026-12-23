@@ -4,12 +4,15 @@ import math
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from itertools import pairwise
 from urllib.parse import urlencode
 from urllib.request import Request
 
+import facts
+
 from .domain import parse_date, rows, text, today
-from .gateway import GatewayError, read_json, secret, valid_amap_key
+from .gateway import read_json, secret, valid_amap_key
 from .weather import DAILY, unpack_daily
 
 _CACHE = {}
@@ -29,16 +32,7 @@ def amap_get(kind, url, **params):
     return get(url, **params)
 
 
-# WGS84 example locations from the original Chengdu demo.
-CHENGDU = {
-    "人民公园": (30.6614, 104.0574),
-    "宽窄巷子": (30.6656, 104.0538),
-    "成都大熊猫繁育研究基地": (30.7387, 104.1444),
-    "成都博物馆": (30.666, 104.0618),
-    "春熙路": (30.6578, 104.08),
-    "武侯祠": (30.6458, 104.0485),
-    "锦里": (30.6483, 104.0482),
-}
+_ROUTES = {}
 POI_TYPES = {"sights": "110000|140100", "food": "050000", "hotel": "100000", "transport": "150000"}
 LOOKUP_ERROR = (OSError, ValueError, TypeError, IndexError, KeyError, AttributeError)
 
@@ -86,7 +80,8 @@ def weather(trip):
         with _LOCK:
             if len(_CACHE) >= 128:
                 _CACHE.pop(next(iter(_CACHE)))
-            _CACHE[city] = time.monotonic(), days
+            timestamp = time.monotonic()
+            _CACHE[city] = timestamp, days
     selected = {k: v for k, v in days.items() if start.isoformat() <= k <= end.isoformat()}
     status = (
         "ok"
@@ -95,7 +90,14 @@ def weather(trip):
         if selected
         else "out_of_range"
     )
-    return dict(result, status=status, days=selected)
+    checked = time.time() - (time.monotonic() - timestamp)
+    return dict(
+        result,
+        status=status,
+        days=selected,
+        checked_at=datetime.fromtimestamp(checked, timezone.utc).isoformat(timespec="seconds"),
+        expires_at=checked + 1800,
+    )
 
 
 def function(name, description, **args):
@@ -174,12 +176,19 @@ class CityTools:
             self._cache[cache_key] = result
             return result
 
-    def _search(self, keyword, role=None):
+    def candidates(self):
+        """One city-limited catalog query counts against the same six searches."""
+        try:
+            return self._search("景点", "sights", limit=25)
+        except LOOKUP_ERROR:
+            return []
+
+    def _search(self, keyword, role=None, *, limit=4):
         args = dict(
             keywords=text(keyword, 40, "关键词"),
             region=self.city,
             city_limit="true",
-            page_size=4,
+            page_size=limit,
             show_fields="business",
         )
         if role:
@@ -187,7 +196,9 @@ class CityTools:
         response = self._fetch("search", "https://restapi.amap.com/v5/place/text", **args)
         if response.get("status") != "1":
             raise ValueError("地点服务暂不可用")
-        places = response["pois"][:4]
+        places = response["pois"][:limit]
+        if not isinstance(places, list):
+            raise ValueError("地点服务返回格式异常")
         for poi in places:
             if isinstance(poi, dict) and isinstance(poi.get("name"), str):
                 with self._lock:
@@ -263,30 +274,26 @@ class CityTools:
             return {"status": "unavailable", "source": "高德地图"}
 
 
-def route(data, gateway_factory):
+def route(data):
     city = text(data.get("destination"), 40, "目的地")
-    places = [text(a.get("place"), 90, "地点") for a in rows(data.get("activities"), 1, 6, "活动")]
-    if city in ("成都", "成都市") and all(n in CHENGDU for n in places):
-        coords = [CHENGDU[n] for n in places]
-        source = "内置成都示例坐标"
-    elif data.get("demo"):
-        raise ValueError("该地点没有内置坐标，请点击活动旁的地图链接核对")
-    else:
-        result = gateway_factory().ask(
-            "地图定位助手",
-            '按顺序返回 WGS84 近似中心点 {"points":[{"lat":30.1,"lon":104.1}]}。无法确定则返回空列表。',
-            {"city": city, "places": places},
-        )
-        try:
-            coords = [
-                (float(p["lat"]), float(p["lon"]))
-                for p in rows(result.get("points"), len(places), len(places), "坐标")
-            ]
-            if not all(-85 <= lat <= 85 and -180 <= lon <= 180 for lat, lon in coords):
-                raise ValueError
-        except (ValueError, TypeError, KeyError, OverflowError):
-            raise GatewayError("无法确认这些地点的坐标，请核对地点名称") from None
-        source = "模型估算坐标"
+    ctx = facts.context(city)
+    places, coords = [], []
+    for item in rows(data.get("activities"), 1, 6, "活动"):
+        name = text(item.get("place"), 90, "地点")
+        if name == facts.FREE_TIME:
+            continue
+        place = facts.resolve(ctx, name)
+        if "coordinates" not in place:
+            raise ValueError(f"{name} 暂无可靠坐标，请用地图搜索核对")
+        places.append(place["name"])
+        coords.append(place["coordinates"])
+    if not places:
+        raise ValueError("当天为自由活动，没有可绘制的景点")
+    cache_key = (ctx["city"], tuple(places))
+    with _LOCK:
+        cached = _ROUTES.get(cache_key)
+        if cached and cached["expires_at"] > time.time():
+            return cached
     for (y, x), (lat, lon) in pairwise(coords):
         if math.hypot(lat - y, (lon - x) * math.cos(math.radians(lat))) * 111 > 100:
             raise ValueError("地点相距过远，请核对地点后重试")
@@ -294,7 +301,9 @@ def route(data, gateway_factory):
     result = dict(
         points=points,
         path=coords,
-        source=source,
+        source="人工参考坐标，尚未经地图服务核验",
+        checked_at=facts.now(),
+        expires_at=time.time() + 3600,
         kind="sequence",
         distance_km=None,
         duration_min=None,
@@ -326,4 +335,8 @@ def route(data, gateway_factory):
                 )
         except LOOKUP_ERROR:
             pass
+    with _LOCK:
+        if len(_ROUTES) >= 128:
+            _ROUTES.pop(next(iter(_ROUTES)))
+        _ROUTES[cache_key] = result
     return result

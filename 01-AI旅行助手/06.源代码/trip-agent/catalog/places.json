@@ -1,0 +1,231 @@
+{
+  "成都": [
+    {
+      "id": "cd-people",
+      "name": "人民公园",
+      "aliases": [
+        "成都人民公园"
+      ],
+      "coordinates": [
+        30.6614,
+        104.0574
+      ],
+      "source": "https://www.sc.gov.cn/10462/c108551/2021/12/24/8eceb42022834db6a494ed30f439a4a2/files/%E5%B8%82%E5%9F%9F%E5%8E%86%E5%8F%B2%E5%BB%BA%E7%AD%91%E5%90%8D%E5%BD%95.pdf",
+      "source_label": "四川省政府 · 历史建筑名录（人民公园内鹤鸣茶社地址）",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "opening": "公园开放与茶馆营业需出行前核实",
+      "ticket": null
+    },
+    {
+      "id": "cd-kuanzhai",
+      "name": "宽窄巷子",
+      "aliases": [],
+      "coordinates": [
+        30.6656,
+        104.0538
+      ],
+      "source": "https://cd3000y.cccic.org.cn/views/3DMuseum/OldStreet.aspx",
+      "source_label": "成都公共文化平台 · 老街介绍",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "opening": "开放街区；消费项目另计，营业情况待核实",
+      "ticket": null
+    },
+    {
+      "id": "cd-panda",
+      "name": "成都大熊猫繁育研究基地",
+      "aliases": [
+        "熊猫基地",
+        "成都熊猫基地"
+      ],
+      "coordinates": [
+        30.7387,
+        104.1444
+      ],
+      "source": "https://www.panda.org.cn/cn/service/",
+      "source_label": "熊猫基地官网 · 游客服务",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "opening": "需实名预约；冬季8:00–17:30，具体日期及临时公告请复核",
+      "ticket": {
+        "unit_price": 55,
+        "url": "https://www.panda.org.cn/cn/service/",
+        "checked_at": "2026-12-23T08:53:36+00:00",
+        "label": "成人全价门票（不含观光车、讲解及优惠）"
+      }
+    },
+    {
+      "id": "cd-museum",
+      "name": "成都博物馆",
+      "aliases": [],
+      "coordinates": [
+        30.6573,
+        104.0618
+      ],
+      "source": "https://www.cdmuseum.com/zhinan/index.html",
+      "source_label": "成都博物馆官网 · 参观指南",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "opening": "周一闭馆（法定节假日除外）；预约及特展收费需核实",
+      "ticket": null,
+      "closed_weekday": 0
+    },
+    {
+      "id": "cd-chunxi",
+      "name": "春熙路",
+      "aliases": [
+        "春熙路步行街"
+      ],
+      "coordinates": [
+        30.6578,
+        104.08
+      ],
+      "source": "https://sichuan.scol.com.cn/ggxw/202210/58739439.html",
+      "source_label": "四川在线 · 百年春熙正年轻（街区介绍）",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "opening": "公共街区；具体商户及消费项目待核实",
+      "ticket": null
+    },
+    {
+      "id": "cd-wuhou",
+      "name": "武侯祠",
+      "aliases": [
+        "成都武侯祠",
+        "成都武侯祠博物馆"
+      ],
+      "coordinates": [
+        30.6458,
+        104.0485
+      ],
+      "source": "https://wuhouci.net.cn/",
+      "source_label": "武侯祠官网 · 票务",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "opening": "通常9:00–18:00，17:00停止售票；夏季延时及临时公告需复核",
+      "ticket": {
+        "unit_price": 50,
+        "url": "https://wuhouci.net.cn/",
+        "checked_at": "2026-12-23T08:53:36+00:00",
+        "label": "成人全价门票（不含观光车、讲解及优惠）"
+      }
+    },
+    {
+      "id": "cd-jinli",
+      "name": "锦里",
+      "aliases": [
+        "锦里古街"
+      ],
+      "coordinates": [
+        30.6483,
+        104.0482
+      ],
+      "source": "https://cd3000y.cccic.org.cn/views/3DMuseum/OldStreet.aspx",
+      "source_label": "成都公共文化平台 · 老街介绍",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "opening": "街区与收费体验分开核算，营业情况待核实",
+      "ticket": null
+    },
+    {
+      "id": "cd-tianfu",
+      "name": "天府广场",
+      "aliases": [
+        "成都天府广场"
+      ],
+      "source": "https://www.cdmuseum.com/zhinan/index.html",
+      "source_label": "成都博物馆官网 · 周边交通及天府广场停车指引",
+      "checked_at": "2026-12-23T09:31:06+00:00",
+      "opening": "广场通行和临时管制请以现场公告为准",
+      "ticket": null
+    },
+    {
+      "id": "cd-wenshu",
+      "name": "文殊院",
+      "aliases": [
+        "成都文殊院"
+      ],
+      "source": "https://www.chengdubuddhism.com/index.php?c=show&id=105",
+      "source_label": "成都市佛教协会 · 文殊院介绍",
+      "checked_at": "2026-12-23T09:31:06+00:00",
+      "opening": "参观时段和活动安排请出发前复核",
+      "ticket": null
+    },
+    {
+      "id": "cd-dufu",
+      "name": "杜甫草堂",
+      "aliases": [
+        "成都杜甫草堂博物馆",
+        "杜甫草堂博物馆",
+        "成都杜甫草堂"
+      ],
+      "source": "https://www.cddfct.cn/",
+      "source_label": "成都杜甫草堂博物馆官网",
+      "checked_at": "2026-12-23T09:31:06+00:00",
+      "opening": "开闭馆时间和售票截止时间随假日调整，请核对当日公告",
+      "ticket": null
+    },
+    {
+      "id": "cd-scmuseum",
+      "name": "四川博物院",
+      "aliases": [
+        "川博",
+        "四川省博物馆"
+      ],
+      "source": "https://www.scmuseum.cn/",
+      "source_label": "四川博物院官网 · 参观信息",
+      "checked_at": "2026-12-23T09:31:06+00:00",
+      "opening": "通常 9:00–17:00，16:00 停止入馆，周一闭馆。法定节假日例外需核实",
+      "ticket": null,
+      "closed_weekday": 0
+    },
+    {
+      "id": "cd-science",
+      "name": "四川科技馆",
+      "aliases": [
+        "四川省科技馆"
+      ],
+      "source": "https://news.china.com.cn/2024-02/05/content_116980393.shtml",
+      "source_label": "中国网 · 四川科技馆地址与活动信息",
+      "checked_at": "2026-12-23T09:31:06+00:00",
+      "opening": "往期活动不代表当前开放，需提前核对预约和开馆时间",
+      "ticket": null
+    }
+  ],
+  "高密": [
+    {
+      "id": "gm-1",
+      "name": "莫言旧居",
+      "aliases": [],
+      "source": "https://iapp.gaominews.cn/share/b3Nwcy03MS0zODg3NDg0MA.html",
+      "source_label": "爱高密官方发布 · 2025-04-29主题线路",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "ticket": null,
+      "opening": "来源证明地点存在；当前营业、票价及预约规则未核实"
+    },
+    {
+      "id": "gm-2",
+      "name": "莫言文学艺术馆",
+      "aliases": [],
+      "source": "https://iapp.gaominews.cn/share/b3Nwcy03MS0zODg3NDg0MA.html",
+      "source_label": "爱高密官方发布 · 2025-04-29主题线路",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "ticket": null,
+      "opening": "来源证明地点存在；当前营业、票价及预约规则未核实"
+    },
+    {
+      "id": "gm-3",
+      "name": "红高粱影视城",
+      "aliases": [],
+      "source": "https://iapp.gaominews.cn/share/b3Nwcy03MS0zODg3NDg0MA.html",
+      "source_label": "爱高密官方发布 · 2025-04-29主题线路",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "ticket": null,
+      "opening": "来源证明地点存在；当前营业、票价及预约规则未核实"
+    },
+    {
+      "id": "gm-4",
+      "name": "红高粱文化大院",
+      "aliases": [],
+      "source": "https://iapp.gaominews.cn/share/b3Nwcy03MS0zODg3NDg0MA.html",
+      "source_label": "爱高密官方发布 · 2025-04-29主题线路",
+      "checked_at": "2026-12-23T08:53:36+00:00",
+      "ticket": null,
+      "opening": "来源证明地点存在；当前营业、票价及预约规则未核实"
+    }
+  ]
+}

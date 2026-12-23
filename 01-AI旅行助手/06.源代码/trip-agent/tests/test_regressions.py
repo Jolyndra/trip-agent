@@ -171,7 +171,7 @@ class RegressionTests(unittest.TestCase):
         trip = sample() | dict(custom_requirements="三餐均计入全程预算", budget=3900)
         issue = constraints.feedback({"days": Demo().days}, {"trip": trip}, "超预算")
         self.assertIn("补全早午晚三餐", issue)
-        self.assertIn("超出300元", issue)
+        self.assertIn("超出280元", issue)
         self.assertFalse(constraints.full_board(trip, {"instruction": "取消早餐"}))
         self.assertFalse(constraints.full_board(trip | {"custom_requirements": "预算不含三餐"}, {}))
 
@@ -220,11 +220,11 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(result["days"][0], model.days[0])
         self.assertEqual(result["days"][2], model.days[2])
         self.assertEqual(result["days"][1]["lodging"], model.days[1]["lodging"])
-        self.assertEqual(result["summary"], "全员费用按明细合计约 4200 元。")
+        self.assertEqual(result["summary"], "全员费用按明细合计约 4180 元。")
         self.assertEqual(result["checks"]["weather_exposure"][0]["day"], 2)
         self.assertEqual(result["checks"]["weather_alternatives"][0]["day"], 2)
         self.assertIn("weather_backup", [item["field"] for item in result["changes"][0]["fields"]])
-        self.assertEqual(result["checks"]["estimated_cost"], 4200)
+        self.assertEqual(result["checks"]["estimated_cost"], 4180)
 
     def test_more_than_time_change_routes_to_needs(self):
         for instruction in (

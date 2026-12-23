@@ -18,6 +18,12 @@ function activeTripProfile() {
   } catch { return null; }
 }
 
+function apiError(data) {
+  const error = new Error(typeof data === 'string' ? data : data?.error || '请求失败，请重试');
+  if (data && typeof data === 'object') error.details = data;
+  return error;
+}
+
 async function apiPost(path, body, progress, profile = null) {
   let response;
   try {
@@ -37,7 +43,7 @@ async function apiPost(path, body, progress, profile = null) {
   }
   if (!response.headers.get('Content-Type')?.includes('ndjson')) {
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '请求失败，请重试');
+    if (!response.ok) throw apiError(result);
     return result;
   }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -50,7 +56,7 @@ async function apiPost(path, body, progress, profile = null) {
     buffer = lines.pop();
     for (const line of lines) {
       const {type, data} = JSON.parse(line);
-      if (type === 'error') throw new Error(data);
+      if (type === 'error') throw apiError(data);
       if (type === 'result') return data;
       progress.hidden = false;
       progress.textContent = data.name + ' · ' + data.message;
@@ -62,6 +68,7 @@ function runFields(result) {
   return {
     trace:result.trace, model:result.model, calls:result.calls,
     checks:result.checks, elapsed_s:result.elapsed_s, usage:result.usage,
+    evidence:result.evidence, sparse_policy:result.sparse_policy || 'strict',
     amap_usage:result.amap_usage, summary:result.summary,
     weather:result.weather, weather_guide:result.weather_guide, outdoor_places:result.outdoor_places,
     weather_checked_at:Date.now(), weather_error:''

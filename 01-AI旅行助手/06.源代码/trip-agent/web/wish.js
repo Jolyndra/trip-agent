@@ -1,5 +1,5 @@
 /* Local parsing only. Out-of-range inputs should never trigger a paid request. */
-const KNOWN_CITIES = ['成都','上海','北京','杭州','西安','重庆','广州','深圳','南京','苏州','厦门','三亚','大理','丽江','青岛','长沙','武汉','香港','澳门','东京','大阪','京都','首尔','曼谷','新加坡','巴黎','伦敦','纽约','悉尼','冰岛','西藏','新疆','云南','海南'];
+const KNOWN_CITIES = ['成都','高密','上海','北京','杭州','西安','重庆','广州','深圳','南京','苏州','厦门','三亚','大理','丽江','青岛','长沙','武汉','香港','澳门','东京','大阪','京都','首尔','曼谷','新加坡','巴黎','伦敦','纽约','悉尼','冰岛','西藏','新疆','云南','海南'];
 const PREFERENCE_RULES = [
   [/美食|好吃|小吃|吃货|吃吃喝喝/, '美食'],
   [/自然风光|风景|山水|海边|海岛|雪山|湖/, '自然风光'],
@@ -96,7 +96,7 @@ function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {time
     const toMatch = text.match(/(?:想去|想去的地方是|目的地|去|到|前往|飞往|飞)\s*([\u4e00-\u9fa5]{2,10}?)(?=\d|玩|旅游|旅行|逛|待|呆|住|自由行|，|,|。|！|!|\s|$)/);
     if (toMatch && !/^(哪|哪里|哪儿|什么地方)$/.test(toMatch[1])) destination = toMatch[1];
   }
-  if (!destination && origin && /同城|本地游/.test(text)) destination = origin;
+  if (!destination && origin && (/同城|本地游/.test(text) || cityHits.filter(hit => hit.city === origin).length > 1)) destination = origin;
   if (!destination) return {error: '没听出你想去哪里。可以试试：“我想从上海去成都玩3天，2个人，预算5000”。'};
   if (!origin) {
     originDefault = true;

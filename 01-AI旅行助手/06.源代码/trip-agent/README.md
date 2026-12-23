@@ -9,12 +9,14 @@
 | trip/agents.py | 每次请求的 Supervisor、模型提示、工具调用、记忆读取和提交 |
 | trip/weather.py | 天气字段解析、逐日影响分析、露天活动识别和备选方案检查 |
 | trip/constraints.py | 单日时间调整、必留地点、分项预算建议、活动空档和偏好提醒 |
+| facts.py、catalog/places.json | 目的地覆盖、来源和别名、留白确认、全员票价与估算明细 |
+| web/facts-ui.js、facts-ui.css | 两个页面共享的来源展示、刷新、留白确认和 Markdown 导出 |
 | trip/venues.py | 有日期范围的闭馆公告、可选的高德营业时间参考 |
 | trip/memory/ | MemoryManager 组织读取与提交，profile.py 提取和筛选偏好，store.py 管理 SQLite 事务 |
 | web/memory.js | 匿名画像、记忆开关、查看与编辑、修改确认与撤销 |
 | web/api.js | 两个网页共用的请求、逐行进度、匿名限流标识与协作统计 |
 | web/wish.js | 一句话入口的本地日期、预算、人数和城市解析 |
-| web/demo.html、demo.js、demo.css、demo-sample.json | 一句话输入、本地解析、示例、预算环图、分享及保存到工作台 |
+| web/demo.html、demo.js、demo.css | 一句话输入、本地解析、示例、预算环图、分享及保存到工作台 |
 | trip/gateway.py | 外部密钥、Modelflare 请求、JSON 解析及工具返回 |
 | trip/tools.py | 天气缓存、高德地点与步行查询、地图定位及 OSRM |
 | trip/domain.py | 参数、时间、旅行费用、保护日期和局部合并 |
@@ -28,10 +30,12 @@
 | GET /api/health | 查看模型名、密钥文件是否已配置、高德开关和架构 |
 | POST /api/trips/generate | 发送行程表单，生成计划 |
 | POST /api/trips/revise | 发送当前行程、修改指令、日期保护、费用限制及对话，返回提案 |
+| POST /api/trips/example | 根据提供的城市、日期、人数和预算构造有来源的示例，省略参数时使用默认值 |
+| POST /api/trips/evidence | 提交 trip，返回重新核对的地点和票价依据，不回写行程 |
 | POST /api/demo/generate | 发送空对象获取固定示例和流程记录 |
 | POST /api/demo/revise | 以本地规则调整示例行程 |
 | POST /api/weather/forecast | 提交 destination、start_date、end_date，返回 status、days 与 guidance，供工作台刷新 |
-| POST /api/map/day | 按活动顺序展示地点和步行路线 |
+| POST /api/map/day | 按活动顺序返回人工参考坐标与 OSRM 步行路线，跳过留白，缺少可靠坐标时提示地图搜索 |
 | POST /api/memory/profile | 用空对象读取 version、items 和可选字段 fields |
 | POST /api/memory/learn | 提交 version 和 text，在本机提取用户主动要求保存的偏好 |
 | POST /api/memory/update | 提交 version、key 和 value，value 为 null 时删除该偏好 |
@@ -41,7 +45,18 @@
 
 POST 使用 application/json。规划接口默认一次返回 JSON。请求头 Accept 设为 application/x-ndjson 可接收进度，每行一个含 type 和 data 的对象。progress 表示阶段变化，result 表示最终方案，error 表示失败。流建立后即使 HTTP 状态为 200 也须检查终止事件。
 
-生成请求包含 origin、destination、start_date、end_date、duration、party_size、budget，可选 preferences 和 custom_requirements。日期格式 YYYY-MM-DD，含起止日。修改请求包含 trip 和 instruction，可选 protected_days、keep_cost 和 conversation。trip 需带上完整 days。返回 days、summary、checks、changed_days、weather、trace、model 和 calls。示例生成还返回输入 trip。
+生成请求包含 origin、destination、start_date、end_date、duration、party_size、budget，可选 preferences、custom_requirements 和 sparse_policy。日期格式 YYYY-MM-DD，含起止日。修改请求包含 trip 和 instruction，可选 protected_days、keep_cost 和 conversation。trip 需带上完整 days 和原方案的 sparse_policy。返回 days、summary、checks、changed_days、weather、trace、model 和 calls。示例生成还返回输入 trip。
+
+## 地点与票价
+
+生成前按目的地检查候选覆盖。当前人工清单含成都 12 处和高密 4 处。在线规划可通过高德 Web 服务补充同城候选，地点记录不代表有票，`business.cost` 不作为票价。无模型的本地样例只用人工清单。`web/demo-sample.json` 保留为旧版展示及回归输入。
+
+- 默认 `sparse_policy` 为 `strict`。天数大于候选数除以二向上取整时，返回 HTTP 409 和 `code=planning_coverage`，包括 candidate_count、recommended_days、can_relax。即使客户端请求逐行进度，也先执行这项检查。
+- 仅当 can_relax 为真并经用户确认，重发带 `"sparse_policy":"relaxed"` 的请求。没有景点的日期归并为一项零费用自由活动，保留餐食、住宿和必要交通。无候选仍会中止。
+- 程序按名称和别名核对全部日期，修改时排除不可改日占用的候选，只更新提交修改日期的票价。未改动的旧行程若有未收录地点，会保留并标为待核实。
+- `evidence.activities` 提供逐项地点来源、核对时间和门票状态。熊猫基地、武侯祠成人票价可核对官网，内存缓存最多 6 小时。只有有效且与活动预算一致的官网公布价才计入 `evidence.budget.published_ticket_total`。其余金额在 `estimated_remainder` 中。刷新不会改写已保存的行程。
+
+[主分支的实现与验证记录](../../12.真实数据与长行程修复/实现与验证.md)保留原始验证环境与数据范围。
 
 ## 结果校验
 
@@ -51,7 +66,7 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ## 工作流与天气
 
-健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要和天气及专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。规则校验、天气复核、场馆核对、模型审查共用一次返工机会。图不持久化原始对话。
+健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、官网票价核对和天气及专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。规则校验、天气复核、场馆核对、模型审查共用一次返工机会。图不持久化原始对话。
 
 请求成功时会返回 `elapsed_s`、`calls`、`usage` 和 `amap_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行和缓存命中次数。服务端不根据 token 猜测账单。
 
@@ -73,6 +88,6 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 & "$HOME\.trip-agent\venv\Scripts\python.exe" -B -X utf8 -m unittest discover -s tests -v
 ```
 
-测试使用本地 HTTP 端口与模拟上游，不消耗模型额度。可另外用 Node.js 18+ 执行 `node --test tests/test_wish.js`，覆盖中文天数、跨年日期和不合法输入。网页运行本身不需要 Node.js。
+测试使用本地 HTTP 端口与模拟上游，不消耗模型额度。可另外用 Node.js 18+ 执行 `node --test tests/test_wish.js`，覆盖中文天数、跨年日期和不合法输入。执行 `node tests/test_demo.cjs` 检查同城十天、结果组件与导出。网页运行本身不需要 Node.js。
 
 需要在线验证时先配置密钥，再新建短途行程并查看「协作记录」的模型名、调用次数和耗时。详情见[部署说明](../../07.部署文件/部署说明.md)。

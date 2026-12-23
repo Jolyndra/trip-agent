@@ -3,6 +3,10 @@
 import re
 from datetime import date, datetime, timedelta, timezone
 
+import facts
+
+from . import venues
+
 SHANGHAI = timezone(timedelta(hours=8))
 MEAL_MINUTES = 60
 CHANGE_FIELDS = {
@@ -177,13 +181,16 @@ def clean_day(raw, n, count):
 
     activities = []
     for item in rows(raw.get("activities"), 1, 6, label + "活动"):
-        activities.append(
-            dict(
-                **fields(item, "time", "place", "description", "category"),
-                cost=cost(item),
-                duration_minutes=number(item.get("duration_minutes"), 30, 240, label + "活动时长"),
-            )
+        activity = dict(
+            **fields(item, "time", "place", "description", "category"),
+            cost=cost(item),
+            duration_minutes=number(item.get("duration_minutes"), 30, 240, label + "活动时长"),
         )
+        if "place_id" in item:
+            activity["place_id"] = text(item["place_id"], 100, "地点编号")
+        if item.get("kind") == "free_time" or activity["place"] == facts.FREE_TIME:
+            activity["kind"] = "free_time"
+        activities.append(activity)
     activities.sort(key=lambda a: clock(a["time"]))
     finish = 0
     for item in activities:
@@ -194,7 +201,7 @@ def clean_day(raw, n, count):
         if finish > 1440:
             raise ValueError(label + "活动跨越午夜")
     if len({a["place"] for a in activities}) != len(activities):
-        raise ValueError(label + "活动地点重复")
+        raise ValueError(label + "有重复地点")
 
     meals = []
     for item in rows(raw.get("meals"), 1, 3, label + "餐饮"):
@@ -361,7 +368,7 @@ def check_items(trip, limits, changed, price, previous):
                 id="price_verification",
                 label="票价与开放情况待核实",
                 status="unverified",
-                detail="未接入实时票价、房源库存和预约余量。场馆提示仅供参考，请在出发前核实。",
+                detail="部分景点公布价见来源面板。未接入实时余票、房源和班次，请核实临时营业与其余费用。",
             ),
         ]
     )
@@ -402,11 +409,16 @@ def restore_generation(patch, original, count):
     return dict(days=days, summary=patch.get("summary") or original.get("summary"))
 
 
-def review(draft, state):
+def review(draft, state, catalog=None):
     trip = state["trip"]
     count = trip["duration"]
     old = state.get("current_days")
     limits = state.get("revision", {})
+
+    def clean(item, n):
+        raw = facts.normalize_free_day(item, catalog) if catalog else item
+        return clean_day(raw, n, count)
+
     if old:
         days = old.copy()
         seen = set()
@@ -416,15 +428,27 @@ def review(draft, state):
                 raise ValueError("出现重复、未指定或受保护日期")
             if limits.get("keep_lodging"):
                 change = dict(change, lodging=old[n - 1]["lodging"])
-            days[n - 1] = clean_day(change, n, count)
+            days[n - 1] = clean(change, n)
             seen.add(n)
-        changed = [i for i in sorted(seen) if days[i - 1] != old[i - 1]]
-        if not changed:
-            raise ValueError("修改前后内容没有变化")
     else:
-        days = normalize(draft.get("days"), count)
-        changed = list(range(1, count + 1))
+        raw = rows(draft.get("days"), count, count, "行程天数")
+        days = [clean(item, n) for n, item in enumerate(raw, 1)]
+        seen = set(range(1, count + 1))
     check_travel_legs(days, trip["origin"], trip["destination"], count)
+    seen = {n for n in seen if not old or days[n - 1] != old[n - 1]}
+    references = venues.screen(days, trip, seen)
+    if catalog is not None:
+        warnings = facts.ground(
+            days,
+            catalog,
+            trip["party_size"],
+            trip["start_date"],
+            price_days=seen,
+            preserve_legacy=bool(old),
+        )
+    changed = [i for i in sorted(seen) if not old or days[i - 1] != old[i - 1]]
+    if not changed:
+        raise ValueError("修改前后内容没有变化")
     previous = total(old) if old else None
     price = check_budget(days, trip["budget"], previous if limits.get("keep_cost") else None)
     changes = []
@@ -436,6 +460,18 @@ def review(draft, state):
                 if days[n - 1].get(field) != old[n - 1].get(field)
             ]
             changes.append({"day": n, "fields": fields})
+    items = check_items(trip, limits, changed, price, previous)
+    if catalog is not None:
+        items.append(
+            dict(
+                id="place_evidence",
+                label="地点来源与跨日去重",
+                status="unverified" if warnings else "passed",
+                detail=("未修改原计划。" + "。".join(warnings))
+                if warnings
+                else "活动已匹配候选库，全程无重复景点。营业、预约及库存需另行核实。",
+            )
+        )
     return dict(
         days=days,
         changed_days=changed,
@@ -449,6 +485,7 @@ def review(draft, state):
             cost_not_increased=not old or price <= previous,
             protected_days=limits.get("protected_days", []),
             protected_days_unchanged=True,
-            items=check_items(trip, limits, changed, price, previous),
+            items=items,
+            venue_references=references,
         ),
     )

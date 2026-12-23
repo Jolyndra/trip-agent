@@ -152,7 +152,7 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(seen.count("行程规划"), 2)
         self.assertEqual(seen.count("行程审查"), 1)
         self.assertTrue(result["checks"]["weather_exposure"][0]["has_backup"])
-        self.assertEqual(result["checks"]["estimated_cost"], 4200)
+        self.assertEqual(result["checks"]["estimated_cost"], 4180)
 
     def test_unresolved_storm_is_bounded(self):
         model = Demo()

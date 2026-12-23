@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
+import facts
 from trip.demo import Demo, sample
 
 
@@ -28,6 +29,8 @@ class HttpTests(unittest.TestCase):
         cls.thread.join()
 
     def setUp(self):
+        facts._cache.clear()
+        self.addCleanup(facts._cache.clear)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.db = Path(folder.name) / "memory.sqlite3"
@@ -38,6 +41,7 @@ class HttpTests(unittest.TestCase):
             server.RECENT.clear()
         for target, options in [
             ("server.secret", {"return_value": ""}),
+            ("facts.urllib.request.urlopen", {"side_effect": OSError}),
             ("trip.tools.secret", {"return_value": ""}),
             ("trip.tools.get", {"side_effect": OSError}),
         ]:
@@ -80,7 +84,9 @@ class HttpTests(unittest.TestCase):
             "protected_days": [1],
             "keep_cost": True,
         }
-        code, result = self.call("POST", "/api/demo/revise", proposal, Accept="application/x-ndjson")
+        code, result = self.call(
+            "POST", "/api/demo/revise", proposal, Accept="application/x-ndjson"
+        )
         packets = [json.loads(line) for line in result.splitlines()]
         self.assertEqual(packets[0]["type"], "progress")
         self.assertEqual(packets[-1]["type"], "result")
@@ -88,11 +94,103 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(final["changed_days"], [2])
         self.assertEqual(final["days"][0], data["days"][0])
         self.assertEqual(final["days"][1]["activities"][0]["time"], "10:00")
-        self.assertEqual(final["checks"]["estimated_cost"], 4200)
+        self.assertEqual(final["checks"]["estimated_cost"], 4180)
 
     def test_streamed_error_is_terminal(self):
         _, result = self.call("POST", "/api/trips/generate", {}, Accept="application/x-ndjson")
         self.assertEqual(json.loads(result)["type"], "error")
+
+    def test_sparse_preflight_preserves_409_without_calling_model_or_saving_memory(self):
+        request = server.example_request(
+            {
+                "origin": "高密",
+                "destination": "高密",
+                "duration": 10,
+                "party_size": 1,
+                "budget": 10000,
+                "custom_requirements": "我长期喜欢摄影",
+            }
+        )
+        model = Demo()
+        with patch("server.gateway", return_value=model), patch.object(model, "ask") as ask:
+            for accept in ("application/json", "application/x-ndjson"):
+                for path in ("/api/trips/generate", "/api/trips/example"):
+                    status, body = self.call(
+                        "POST", path, request, Accept=accept, **{"X-Trip-Profile": "1" * 32}
+                    )
+                    self.assertEqual(status, 409)
+                    error = json.loads(body)
+                    self.assertEqual(error["code"], "planning_coverage")
+                    self.assertEqual(error["candidate_count"], 4)
+                    self.assertEqual(error["recommended_days"], 2)
+                    self.assertTrue(error["can_relax"])
+            ask.assert_not_called()
+            self.assertFalse(self.db.exists())
+
+    def test_relaxed_trip_survives_workbench_revision_and_refresh(self):
+        request = {
+            "origin": "高密",
+            "destination": "高密",
+            "duration": 10,
+            "party_size": 1,
+            "budget": 10000,
+            "sparse_policy": "relaxed",
+        }
+        status, lines = self.call(
+            "POST", "/api/trips/example", request, Accept="application/x-ndjson"
+        )
+        self.assertEqual(status, 200)
+        trip = json.loads(lines.splitlines()[-1])["data"]
+        self.assertEqual(trip["calls"], 0)
+        self.assertEqual(trip["sparse_policy"], "relaxed")
+        self.assertEqual(len(trip["evidence"]["activities"]), 4)
+        self.assertEqual(len(trip["days"]), 10)
+        self.assertEqual(trip["days"][9]["activities"][0]["time"], "10:00")
+        reply = {
+            "trip": trip,
+            "instruction": "第十天晚点出发",
+            "protected_days": [1, 2],
+            "keep_cost": True,
+        }
+        status, raw = self.call("POST", "/api/demo/revise", reply)
+        self.assertEqual(status, 200)
+        revised = json.loads(raw)
+        self.assertEqual(revised["changed_days"], [10])
+        self.assertEqual(revised["days"][:9], trip["days"][:9])
+        self.assertEqual(revised["days"][9]["activities"][0]["time"], "11:00")
+        self.assertEqual(revised["days"][9]["activities"][0]["kind"], "free_time")
+        self.assertEqual(revised["evidence"]["budget"], trip["evidence"]["budget"])
+        status, raw = self.call(
+            "POST", "/api/trips/evidence", {"trip": trip | {"days": revised["days"]}}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["evidence"]["activities"], trip["evidence"]["activities"])
+
+    def test_no_source_is_not_silently_replaced_and_invalid_policy_is_rejected(self):
+        for policy in ("strict", "relaxed"):
+            status, raw = self.call(
+                "POST", "/api/trips/example", {"destination": "测试城市", "sparse_policy": policy}
+            )
+            self.assertEqual(status, 409)
+            self.assertFalse(json.loads(raw)["can_relax"])
+        self.assertEqual(self.call("POST", "/api/trips/example", {"sparse_policy": True})[0], 400)
+
+    def test_sourced_map_and_no_model_fallback(self):
+        with patch("server.gateway", side_effect=AssertionError("map must not call the model")):
+            activities = [{"place": facts.FREE_TIME}, {"place": "成都博物馆"}]
+            status, raw = self.call(
+                "POST", "/api/map/day", {"destination": "成都市", "activities": activities}
+            )
+            self.assertEqual(status, 200)
+            result = json.loads(raw)
+            self.assertEqual(len(result["points"]), 1)
+            self.assertEqual(result["points"][0]["lat"], 30.6573)
+            self.assertIn("人工参考", result["source"])
+            for name in ("地点不存在", "四川博物院", facts.FREE_TIME):
+                status, _ = self.call(
+                    "POST", "/api/map/day", {"destination": "成都", "activities": [{"place": name}]}
+                )
+                self.assertEqual(status, 400)
 
     def test_origin_and_static_root(self):
         self.assertEqual(
@@ -115,7 +213,9 @@ class HttpTests(unittest.TestCase):
         url = "/api/memory/profile"
         headers = {"X-Trip-Profile": "1" * 32}
         self.assertEqual(self.call("POST", url, {})[0], 400)
-        self.assertEqual(self.call("POST", url, {}, Origin="https://example.org", **headers)[0], 403)
+        self.assertEqual(
+            self.call("POST", url, {}, Origin="https://example.org", **headers)[0], 403
+        )
         self.assertEqual(self.call("POST", "/api/demo/generate", {}, **headers)[0], 200)
         with patch("server.gateway", side_effect=Demo):
             self.assertEqual(self.call("POST", "/api/trips/generate", sample())[0], 200)
@@ -127,7 +227,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["items"]["photo"]["value"], "喜欢")
         _, second = self.call("POST", url, {}, **{"X-Trip-Profile": "2" * 32})
         self.assertEqual(json.loads(second)["items"], {})
-        self.assertEqual(self.call("POST", "/api/memory/clear", {"version": "0"}, **headers)[0], 409)
+        self.assertEqual(
+            self.call("POST", "/api/memory/clear", {"version": "0"}, **headers)[0], 409
+        )
         self.assertEqual(self.call("GET", "/memory.sqlite3")[0], 404)
 
     @patch("server.gateway", side_effect=Demo)
@@ -158,4 +260,6 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(post("profile", {}), generated)
         confirmed = post("confirm", dict(version=preview["version"], text=instruction))
         self.assertEqual(confirmed["items"]["spice"]["source"], "revision")
-        self.assertEqual(post("undo", dict(version=confirmed["version"]))["items"], generated["items"])
+        self.assertEqual(
+            post("undo", dict(version=confirmed["version"]))["items"], generated["items"]
+        )

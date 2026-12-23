@@ -3,6 +3,8 @@
 from threading import Lock
 from time import monotonic
 
+import facts
+
 from . import constraints, domain, tools, venues
 from .gateway import BadAnswer, GatewayError
 from .memory import Conflict, Unavailable
@@ -33,7 +35,8 @@ NEEDS = """提炼本次 1–3 项关键约束，不改变预算、天数或保�
 ROUTING = """提取修改要求，选择需要的专业同事。纯时间移动可选空数组。不改变预算、天数或保护条件。
 返回 {"brief":"一句话说明本次重点","specialists":["sights","food","hotel","transport"]}。"""
 PLAN = """以请求、日期限制、已知闭馆清单和天气为准，专业建议仅供参考。闭馆期内不要推荐相应场馆。
-每天1–6个活动，每项30–240分钟。1–3餐，每餐占60分钟。三餐要求包含往返日，可在车站、机场或途中用餐。
+游览日每天1–6个活动，每项30–240分钟。仅当 place_requirements 明确允许留白时可将休息日的 activities 设为空数组。
+每天1–3餐，每餐占60分钟。三餐要求包含往返日，可在车站、机场或途中用餐。
 活动与用餐之间不得重叠或跨午夜。所有时间均为24小时 HH:MM。预留通勤时间，首尾日给出估计抵离时段，不编造班次。
 费用为全员人民币整数。交通、餐饮、住宿、活动分开计价，合计不得超预算。去返程各计单程，往返报价须拆分，
 不能在两段中各填往返总价。transport_cost 仅为当日市内车费，绝对不能重复计入 travel_legs 的机票或车票。
@@ -73,7 +76,10 @@ alert 日保留用户点名的室外活动并明确按天气转入室内是合�
 class Supervisor:
     """One instance per request. A fresh context is sent to each model role."""
 
-    def __init__(self, model, emit=None, forecast=None, memory=None):
+    def __init__(
+        self, model, emit=None, forecast=None, memory=None, *, ticket_lookup=facts.snapshot
+    ):
+        self.ticket_lookup = ticket_lookup
         self.model = model
         self.memory = memory
         self.recall = None
@@ -90,6 +96,9 @@ class Supervisor:
                 self.emit(entry)
 
     def ask(self, role, task, state, *args):
+        if role in ("sights", "planner"):
+            state = dict(state, place_requirements=facts.prompt(self.catalog, self.excluded))
+            task += "\n活动必须遵守 place_requirements 的候选库、去重及留白要求。"
         hints = self.recall.context(role) if self.recall else {}
         if hints:
             task += (
@@ -147,15 +156,35 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
     def prepare(self, state):
         trip = state["trip"]
         revise = "revision" in state
+        self.city = tools.CityTools(
+            trip["destination"], self.report, enabled=self.model.model != "demo"
+        )
+        self.catalog = facts.context(
+            trip["destination"],
+            None if revise else trip["duration"],
+            state["sparse_policy"],
+            provider=self.city,
+        )
+        self.excluded = set()
+        if revise:
+            if not self.catalog["places"]:
+                raise facts.CoverageError(trip["destination"], 0, trip["duration"])
+            for day in state["current_days"]:
+                if day["day"] in state["revision"]["allowed_days"]:
+                    continue
+                for item in day["activities"]:
+                    try:
+                        self.excluded.add(facts.resolve(self.catalog, item["place"])["id"])
+                    except ValueError:
+                        # Unknown historical entries are flagged in the final evidence ledger.
+                        continue
         self.report("supervisor", "active", "正在准备局部修改" if revise else "开始规划全程")
+        self.report("venues", "done", f"核对到 {len(self.catalog['places'])} 个本市候选地点")
         if self.memory:
             self.recall = self.memory.recall(
                 trip, state["revision"]["instruction"] if revise else ""
             )
             self.report("memory", "done", f"本次参考 {len(self.recall.hints)} 条历史偏好")
-        self.city = tools.CityTools(
-            trip["destination"], self.report, enabled=self.model.model != "demo"
-        )
         if self.city.issue:
             self.report("venues", "warning", self.city.issue)
 
@@ -181,7 +210,10 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
 
     def audit(self, context):
         self.report("reviewer", "active", "独立复核出行要求、时间和天气衔接")
-        audit = self.ask("reviewer", AUDIT, context)
+        task = AUDIT
+        if self.catalog["policy"] == "relaxed":
+            task += "\n用户明确同意在候选不足时留白，free_time 是合法休息安排，不要要求增补景点。"
+        audit = self.ask("reviewer", task, context)
         note = domain.text(audit.get("note"), 450, "审查意见")
         if audit.get("ok") is not True:
             raise BadAnswer(note)
@@ -210,6 +242,13 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
             calls=self.model.calls,
             elapsed_s=round(monotonic() - self.started, 3),
             amap_usage=dict(self.city.counts),
+            sparse_policy=self.catalog["policy"],
+            evidence=facts.evidence(
+                result["days"],
+                self.catalog,
+                state["trip"]["party_size"],
+                result["checks"]["estimated_cost"],
+            ),
             usage=self.model.usage if isinstance(getattr(self.model, "usage", None), dict) else {},
             trace=self.trace,
             weather=state["weather"],
@@ -221,7 +260,11 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
         self.started = monotonic()
         trip_data = data.get("trip") if revise else data
         trip = domain.read_trip(trip_data, existing=revise)
-        state = {"trip": trip, "closed_venues": venues.notices(trip)}
+        state = {
+            "trip": trip,
+            "closed_venues": venues.notices(trip),
+            "sparse_policy": trip_data.get("sparse_policy", "strict"),
+        }
         if revise:
             state["current_days"] = domain.normalize(trip_data.get("days"), trip["duration"])
             state["revision"] = domain.scope(data, trip)

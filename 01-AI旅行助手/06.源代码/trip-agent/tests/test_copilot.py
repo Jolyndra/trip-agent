@@ -76,6 +76,18 @@ def generate_payload(days=2, origin="上海", destination="成都"):
 
 
 class CopilotValidationTests(unittest.TestCase):
+    def setUp(self):
+        # These rule tests use synthetic places. Stub retrieval, not validation;
+        # real Chengdu/Gaomi evidence and rejection paths are tested separately.
+        places = [{"id": f"fixture-{n}{letter}", "name": f"地点 {n}{letter}", "aliases": [],
+                   "ticket": None, "source": "https://example.org/fixture", "source_label": "测试数据",
+                   "checked_at": "2026-01-01T00:00:00Z"}
+                  for n in range(1, 11) for letter in "AB"]
+        retrieval = patch.object(server.facts, "context", return_value={"city": "测试城市", "places": places,
+                                "policy": "strict", "note": "单元测试候选库"})
+        retrieval.start()
+        self.addCleanup(retrieval.stop)
+
     def test_date_range_and_group_budget_reach_model(self):
         start = domain.today() + timedelta(days=4)
         end = start + timedelta(days=1)

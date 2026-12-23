@@ -3,6 +3,7 @@
 from operator import or_
 from typing import Annotated
 
+import facts
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from typing_extensions import TypedDict
@@ -20,6 +21,8 @@ class ResearchResult(TypedDict, total=False):
 
 class PlanningState(ResearchResult, total=False):
     trip: dict
+    sparse_policy: str
+    tickets: dict
     current_days: list
     previous_total: int
     revision: dict
@@ -126,6 +129,11 @@ def prepare(state: PlanningState, runtime: Runtime):
     return {}
 
 
+def ticket_prices(state: PlanningState, runtime: Runtime):
+    team = runtime.context
+    return {"tickets": facts.warm_tickets(team.catalog, team.ticket_lookup)}
+
+
 def needs(state: PlanningState, runtime: Runtime):
     if state.get("timing_only"):
         brief = "单日时间调整，沿用已有地点与费用，核对用餐、衔接及天气备选"
@@ -196,7 +204,8 @@ def compose(state: PlanningState, runtime: Runtime):
 def rules(state: PlanningState, runtime: Runtime):
     team = runtime.context
     try:
-        proposal = domain.review(state["draft"], state)
+        team.catalog["tickets"] = state["tickets"]
+        proposal = domain.review(state["draft"], state, team.catalog)
         constraints.validate(proposal, state)
         if team.recall:
             constraints.diet_reminder(proposal, team.recall.hints)
@@ -318,6 +327,7 @@ def build_workflow(supervisor_type, specialists):
     graph = StateGraph(PlanningState, context_schema=supervisor_type)
     for node in (
         prepare,
+        ticket_prices,
         needs,
         weather_analysis,
         dispatch,
@@ -332,14 +342,15 @@ def build_workflow(supervisor_type, specialists):
         graph.add_node(node)
     graph.add_edge(START, "prepare")
     graph.add_edge("prepare", "needs")
+    graph.add_edge("prepare", "ticket_prices")
     graph.add_node("research", generation_research(supervisor_type, specialists))
     graph.add_conditional_edges(
         "prepare",
         lambda s: "weather_analysis" if "revision" in s else "research",
         ["weather_analysis", "research"],
     )
-    graph.add_edge(["needs", "research"], "compose")
-    graph.add_edge(["needs", "weather_analysis"], "dispatch")
+    graph.add_edge(["needs", "ticket_prices", "research"], "compose")
+    graph.add_edge(["needs", "ticket_prices", "weather_analysis"], "dispatch")
 
     # Revision roles depend on the needs analysis. A timing-only edit skips all specialists.
     for role in specialists:

@@ -9,6 +9,9 @@ from collections import deque
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import facts
+from trip import domain
+
 try:
     from trip.agents import Supervisor
 except ModuleNotFoundError as exc:
@@ -17,13 +20,19 @@ except ModuleNotFoundError as exc:
             "当前 Python 环境缺少 LangGraph。请按 README 安装 requirements.txt 后运行启动脚本。"
         ) from None
     raise
-from trip.demo import Demo, sample
+from trip.demo import Demo, example_request, sample
 from trip.gateway import MODEL, REPO, ROOT, Gateway, GatewayError, compact, secret, valid_amap_key
 from trip.memory import Conflict, MemoryManager, Unavailable
-from trip.tools import route, weather
+from trip.tools import CityTools, route, weather
 from trip.weather import guidance
 
-PLANNING = {"/api/trips/generate", "/api/trips/revise", "/api/demo/generate", "/api/demo/revise"}
+PLANNING = {
+    "/api/trips/example",
+    "/api/trips/generate",
+    "/api/trips/revise",
+    "/api/demo/generate",
+    "/api/demo/revise",
+}
 MEMORY = {"/api/memory/" + op for op in ("profile", "update", "learn", "confirm", "clear", "undo")}
 MAX_BODY = 200_000
 LIMITS = {"generate": 8, "revise": 12, "map": 30, "weather": 30, "demo": 30}
@@ -72,6 +81,38 @@ def memory_for(token):
     return MemoryManager(path, token)
 
 
+def trip_evidence(data):
+    """Refresh server-owned evidence only. Never copy a client URL or rewrite the saved itinerary."""
+    trip = data.get("trip")
+    if not isinstance(trip, dict):
+        raise ValueError("缺少行程")
+    destination = domain.text(trip.get("destination"), 40, "目的地")
+    party = domain.number(trip.get("party_size"), 1, 12, "人数")
+    raw = domain.rows(trip.get("days"), 1, 10, "日期")
+    days = domain.normalize(raw, len(raw))
+    provider = CityTools(destination, lambda *_: None, enabled=trip.get("source") != "demo")
+    ctx = facts.context(destination, provider=provider)
+    ctx["tickets"] = facts.warm_tickets(ctx)
+    return {
+        "evidence": facts.evidence(days, ctx, party, domain.total(days)),
+        "amap_usage": dict(provider.counts),
+    }
+
+
+def example_trip(data, emit=None):
+    request = example_request(data)
+    policy = request.get("sparse_policy", "strict")
+    demo = Demo(example_policy=policy)
+    result = Supervisor(demo, emit, ticket_lookup=facts.ticket_fact).run(request)
+    return dict(
+        domain.read_trip(request),
+        **result,
+        source="demo",
+        complete_plan=True,
+        data_note="示例未调用模型。公布票价见来源面板，食宿交通及其余费用为估算。零元预算不代表已确认免费。",
+    )
+
+
 def run(path, data, emit=None, token=None):
     if path in MEMORY:
         return memory_for(token).manage(path.rsplit("/", 1)[1], data)
@@ -79,13 +120,19 @@ def run(path, data, emit=None, token=None):
         forecast = weather(data)
         return dict(forecast, guidance=guidance(data, forecast))
     if path == "/api/map/day":
-        return route(data, gateway)
+        return route(data)
+    if path == "/api/trips/evidence":
+        return trip_evidence(data)
+    if path == "/api/trips/example":
+        return example_trip(data, emit)
     demo = path.startswith("/api/demo/")
     revise = path.endswith("/revise")
     if demo and not revise:
         data = sample()
     memory = memory_for(token) if not demo and token is not None else None
-    supervisor = Supervisor(Demo() if demo else gateway(), emit, memory=memory)
+    supervisor = Supervisor(
+        Demo() if demo else gateway(), emit, memory=memory, ticket_lookup=facts.ticket_fact
+    )
     result = supervisor.run(data, revise)
     if demo and not revise:
         result["trip"] = data
@@ -146,7 +193,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.flush()
 
     def do_POST(self):
-        if self.path not in PLANNING | MEMORY | {"/api/map/day", "/api/weather/forecast"}:
+        if self.path not in PLANNING | MEMORY | {
+            "/api/map/day",
+            "/api/weather/forecast",
+            "/api/trips/evidence",
+        }:
             return self.reply(404, {"error": "接口不存在"})
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
@@ -186,18 +237,29 @@ class Handler(SimpleHTTPRequestHandler):
 
     def process(self, data):
         stream = self.path in PLANNING and "application/x-ndjson" in self.headers.get("Accept", "")
-        if stream:
+        started = False
+
+        def send(kind, value):
+            nonlocal started
+            if started:
+                return self.packet(kind, value)
+            started = True
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
             self.send_header("Connection", "close")
             self.end_headers()
+            self.packet(kind, value)
+
         try:
             result = run(
                 self.path,
                 data,
-                (lambda entry: self.packet("progress", entry)) if stream else None,
+                (lambda entry: send("progress", entry)) if stream else None,
                 self.headers.get("X-Trip-Profile"),
             )
+        except facts.CoverageError as exc:
+            # The preflight runs before the first streamed progress event, so HTTP 409 is preserved.
+            return send("error", exc.details) if started else self.reply(409, exc.details)
         except Conflict as exc:
             code, message = 409, str(exc)
         except Unavailable as exc:
@@ -212,8 +274,8 @@ class Handler(SimpleHTTPRequestHandler):
             print("Trip Agent:", type(exc).__name__, flush=True)
             code, message = 500, "行程处理失败，请稍后再试"
         else:
-            return self.packet("result", result) if stream else self.reply(200, result)
-        return self.packet("error", message) if stream else self.reply(code, {"error": message})
+            return send("result", result) if stream else self.reply(200, result)
+        return send("error", message) if stream else self.reply(code, {"error": message})
 
 
 if __name__ == "__main__":

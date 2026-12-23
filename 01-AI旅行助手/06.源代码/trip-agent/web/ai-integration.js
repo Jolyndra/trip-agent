@@ -58,7 +58,10 @@ function updateWeatherCard(trip) {
 }
 
 async function ensureWeather(trip) {
-  if (!trip.start_date || weatherPending.has(trip.id) || (trip.weather_guide && trip.weather_checked_at && Date.now() - trip.weather_checked_at < 1800000)) return;
+  const freshUntil = !trip.weather_error && trip.weather?.expires_at
+    ? trip.weather.expires_at * 1000
+    : (trip.weather_checked_at || 0) + (trip.weather_error ? 60000 : 1800000);
+  if (!trip.start_date || weatherPending.has(trip.id) || (trip.weather_guide && Date.now() < freshUntil)) return;
   if (trip.end_date < new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'})) return;
   const previous = trip.weather;
   weatherPending.add(trip.id);
@@ -177,6 +180,10 @@ renderTrip = function () {
     });
   }
   renderCostsAndEssentials(current);
+  const timeline = document.querySelector('.timeline');
+  if (timeline && current.complete_plan) {
+    TripFacts.mount(timeline.parentElement, current, current.days[selected] || current.days[0], apiPost, persistTripState);
+  }
   if (current.checks?.items?.length) {
     const status = document.createElement('section');
     status.className = 'plan-checks';
@@ -260,7 +267,10 @@ $('end-date').value = addDays(today, 9);
 $('start-date').onchange = () => { $('end-date').min = $('start-date').value; if ($('end-date').value < $('start-date').value) $('end-date').value = addDays($('start-date').value, 2); };
 document.querySelectorAll('[data-preset]').forEach(button => button.onclick = () => {
   $('destination').value = button.dataset.preset;
-  setPreferences({成都:['美食','Citywalk','慢节奏'],上海:['博物馆','Citywalk','摄影'],杭州:['自然风光','慢节奏','摄影']}[button.dataset.preset] || []);
+  setPreferences({成都:['美食','Citywalk','慢节奏'],高密:['慢节奏','摄影']}[button.dataset.preset] || []);
+  if (button.dataset.preset === '高密') {
+    $('end-date').value = addDays($('start-date').value || today, 1);
+  }
   $('destination').focus();
 });
 
@@ -295,13 +305,13 @@ async function createTrip(demo, input = {}) {
   progress.hidden = false;
   progress.textContent = demo ? '加载成都示例' : '准备协作规划';
   try {
-    const result = await apiPost(demo ? '/api/demo/generate' : '/api/trips/generate', input, progress, demo ? null : tripMemory.active());
+    const result = await TripFacts.request(apiPost, demo ? '/api/demo/generate' : '/api/trips/generate', input, progress, demo ? null : tripMemory.active());
     if (!demo) tripMemory.refresh();
     const trip = total({
       id:crypto.randomUUID(), ...(demo ? result.trip : input), ...runFields(result),
       source: demo ? 'demo' : 'modelflare', previous:null, days:result.days,
       complete_plan:true, protected_days:[], keep_cost:false, conversation:[],
-      data_note: cleanSummary(result.summary) + '。费用为全员估算，票价、酒店房源和开放时间需另行核实。'
+      data_note: cleanSummary(result.summary) + '。公布票价见来源面板，食宿和交通按全员估算。余票、房源和开放情况需出行前核实。'
     });
     selected = 0;
     save(trip);
@@ -351,7 +361,7 @@ revise = async function (event) {
   const profile = before.source === 'demo' ? null : tripMemory.active();
   try {
     const result = await apiPost(before.source === 'demo' ? '/api/demo/revise' : '/api/trips/revise', {
-      trip: {origin: before.origin, destination: before.destination, start_date: before.start_date, duration: before.duration, party_size: before.party_size || 1, budget: before.budget, complete_plan: !!before.complete_plan, days: before.days, preferences:before.preferences, custom_requirements:before.custom_requirements},
+      trip: {origin: before.origin, destination: before.destination, start_date: before.start_date, duration: before.duration, party_size: before.party_size || 1, budget: before.budget, complete_plan: !!before.complete_plan, sparse_policy:before.sparse_policy || 'strict', days: before.days, preferences:before.preferences, custom_requirements:before.custom_requirements},
       conversation:before.conversation || [],
       instruction, protected_days: before.protected_days || [], keep_cost: !!before.keep_cost
     }, progress, profile);
@@ -400,7 +410,7 @@ function showRevisionPreview(before, result, instruction, submitButton, profile)
     selected = result.changed_days[0] - 1;
     if (current.source !== 'demo') current.source = 'modelflare';
     current.previous = old;
-    current.data_note = `行程调整：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${current.party_size || 1} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`;
+    current.data_note = `行程调整：${cleanSummary(result.summary)}。公布票价见来源面板，其余按 ${current.party_size || 1} 人合计估算。房源、余票、班次及开放时间待核实。`;
     current.conversation = [...(current.conversation || []), {role:'user', text:instruction}, {role:'agent', text:result.summary}].slice(-12);
     save(total(current));
     toast(`已应用第 ${result.changed_days.join('、')} 天的修改，可撤销`);
@@ -420,7 +430,7 @@ async function checkProvider() {
     dot.className = 'status-dot' + (state.ready ? '' : ' status-off');
     tag.replaceChildren(dot, state.ready ? state.model + ' · 已配置' : '本地示例可用');
     document.querySelector('.form-footnote').textContent = state.ready
-      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : state.amap_status === 'invalid_format' ? '高德密钥格式需检查' : '地点待核实') + ' · 价格为估算'
+      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : state.amap_status === 'invalid_format' ? '高德密钥格式需检查' : '地点待核实') + ' · 部分票价有来源可查'
       : '生成新行程需配置 Modelflare 密钥，可先尝试完整示例。';
   } catch { tag.textContent = '请检查本地服务'; }
 }
