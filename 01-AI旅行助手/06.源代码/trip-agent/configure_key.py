@@ -7,11 +7,11 @@ import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from trip.gateway import REPO, valid_amap_key, valid_key
+from trip.gateway import KEY_FILES, REPO, valid_amap_key, valid_key
 
 
 def save_key(provider, value):
-    if provider not in ("amap", "modelflare"):
+    if provider not in KEY_FILES:
         raise ValueError("不支持的服务")
     if provider == "amap" and not valid_amap_key(value):
         raise ValueError("请粘贴高德 Web 服务的 32 位 Key，检查是否误填了应用名、引号或安全密钥。")
@@ -33,7 +33,7 @@ def save_key(provider, value):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="为 Trip Agent 配置本机密钥")
-    parser.add_argument("provider", nargs="?", choices=["modelflare", "amap"], default="modelflare")
+    parser.add_argument("provider", nargs="?", choices=list(KEY_FILES), default="modelflare")
     provider = parser.parse_args().provider
     if not sys.stdin.isatty():
         sys.exit("请从本机交互式终端运行，避免在命令历史中留下密钥。")

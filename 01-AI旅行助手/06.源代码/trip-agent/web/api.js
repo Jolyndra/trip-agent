@@ -69,7 +69,7 @@ function runFields(result) {
     trace:result.trace, model:result.model, calls:result.calls,
     checks:result.checks, elapsed_s:result.elapsed_s, usage:result.usage,
     evidence:result.evidence, sparse_policy:result.sparse_policy || 'strict',
-    amap_usage:result.amap_usage, summary:result.summary,
+    amap_usage:result.amap_usage, fare_usage:result.fare_usage, summary:result.summary,
     weather:result.weather, weather_guide:result.weather_guide, outdoor_places:result.outdoor_places,
     weather_checked_at:Date.now(), weather_error:''
   };

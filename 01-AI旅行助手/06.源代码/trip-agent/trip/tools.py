@@ -5,12 +5,14 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from http.client import HTTPException
 from itertools import pairwise
 from urllib.parse import urlencode
 from urllib.request import Request
 
 import facts
 
+from . import places as geo
 from .domain import parse_date, rows, text, today
 from .gateway import read_json, secret, valid_amap_key
 from .weather import DAILY, unpack_daily
@@ -21,20 +23,25 @@ _AMAP_LOCK = threading.Lock()
 _AMAP_NEXT = {}
 
 
-def amap_get(kind, url, **params):
-    # Space departures independently for the two Web Service APIs, across all HTTP workers.
+def reserve_amap_slot(kind):
+    # Space calls by Web Service API across all local HTTP workers.
     with _AMAP_LOCK:
         now = time.monotonic()
         when = max(now, _AMAP_NEXT.get(kind, 0))
         _AMAP_NEXT[kind] = when + 0.35
     if when > now:
         time.sleep(when - now)
+
+
+def amap_get(kind, url, **params):
+    reserve_amap_slot(kind)
     return get(url, **params)
 
 
 _ROUTES = {}
+_POINTS = {}
 POI_TYPES = {"sights": "110000|140100", "food": "050000", "hotel": "100000", "transport": "150000"}
-LOOKUP_ERROR = (OSError, ValueError, TypeError, IndexError, KeyError, AttributeError)
+LOOKUP_ERROR = (OSError, HTTPException, ValueError, TypeError, IndexError, KeyError, AttributeError)
 
 
 def get(url, **params):
@@ -126,7 +133,117 @@ class CityTools:
         self._known = {}
         self._blocked = set()
         self.counts = {"search": 0, "walk": 0, "cache_hits": 0}
+        self.limits = {"search": 6, "walk": 2, "geocode": 2, "transit": 2}
         self._lookups = set()
+        self._points = {}
+
+    def reserve_details(self, days):
+        """Server-only budget after the model's optional searches. Shared across repairs."""
+        self.limits.update(search=min(26, 8 + 4 * days), walk=min(16, 2 + 4 * days))
+
+    def remember(self, record):
+        self._points[record["id"]] = record
+        with _LOCK:
+            if len(_POINTS) >= 1200:
+                _POINTS.pop(next(iter(_POINTS)))
+            _POINTS[(record["city"], record["id"])] = (time.monotonic(), record)
+
+    def point(self, name, role="sights", ident=""):
+        """Exact city/name/id only. Never pick the first fuzzy result for a map marker."""
+
+        def match(p):
+            return (
+                p
+                and p["role"] == role
+                and facts.canonical(p["name"]) == facts.canonical(name)
+                and (not ident or p["id"] == ident)
+            )
+
+        if not self.key:
+            return None
+        if ident:
+            with _LOCK:
+                stamp, stored = _POINTS.get((self.city.removesuffix("市"), ident), (0, None))
+            if time.monotonic() - stamp < 3600 and match(stored):
+                self.counts["cache_hits"] += 1
+                return stored
+        known = [p for p in self._points.values() if match(p)]
+        if len(known) == 1:
+            return known[0]
+        try:
+            if ident and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ident):
+                hits = self._fetch(
+                    "search",
+                    "https://restapi.amap.com/v5/place/detail",
+                    id=ident,
+                    show_fields="business,navi",
+                )["pois"][:1]
+            else:
+                hits = self._search(name, role if role in ("food", "hotel") else None, limit=10)
+            found = {}
+            for row in hits:
+                p = geo.poi(row, self.city, role, facts.now())
+                if match(p):
+                    found[p["id"]] = p
+            if len(found) == 1:
+                p = next(iter(found.values()))
+                self.remember(p)
+                return p
+        except LOOKUP_ERROR:
+            pass
+        return None
+
+    def around(self, center, role, keyword="", radius=1200):
+        if not self.key or role not in ("food", "hotel") or not geo.coord(center):
+            return []
+        params = dict(
+            location=center,
+            radius=radius,
+            types=POI_TYPES[role],
+            sortrule="distance",
+            page_size=20,
+            show_fields="business,navi",
+        )
+        if keyword:
+            params["keywords"] = text(keyword, 40, "商家关键词")
+        try:
+            result = self._fetch("search", "https://restapi.amap.com/v5/place/around", **params)
+            found = {}
+            for row in result["pois"][:20]:
+                p = geo.poi(row, self.city, role, facts.now())
+                if p and geo.distance(center, p["location"]) <= radius + 50:
+                    self.remember(p)
+                    found[p["id"]] = p
+            return list(found.values())
+        except LOOKUP_ERROR:
+            return []
+
+    def walk(self, start, end):
+        if not self.key or not geo.coord(start) or not geo.coord(end):
+            return None
+        try:
+            result = self._fetch(
+                "walk",
+                "https://restapi.amap.com/v5/direction/walking",
+                origin=start,
+                destination=end,
+                show_fields="cost,polyline",
+            )
+            path = result["route"]["paths"][0]
+            meters, seconds = int(path["distance"]), int(path["cost"]["duration"])
+            if not (0 < meters <= 100000 and 0 < seconds <= 86400):
+                return None
+            coords = []
+            for step in (path.get("steps") or [])[:500]:
+                for pair in str(step.get("polyline", "")).split(";"):
+                    point = geo.coord(pair)
+                    if point and len(coords) < 5000:
+                        x, y = map(float, point.split(","))
+                        if not coords or coords[-1] != [y, x]:
+                            coords.append([y, x])
+            return dict(meters=meters, seconds=seconds, path=coords)
+        except LOOKUP_ERROR:
+            return None
 
     def schemas(self, role):
         tools = []
@@ -151,27 +268,30 @@ class CityTools:
 
     def _fetch(self, kind, url, **params):
         # A per-run cache prevents repeated POI/route charges without retaining trip history.
-        cache_key = (kind, tuple(sorted(params.items())))
+        cache_key = (kind, url, tuple(sorted(params.items())))
         with self._lock:
             if cache_key in self._cache:
                 self.counts["cache_hits"] += 1
                 return self._cache[cache_key]
-            if kind in self._blocked or self.counts[kind] >= {"search": 6, "walk": 2}[kind]:
+            if kind in self._blocked or self.counts.get(kind, 0) >= self.limits[kind]:
                 raise ValueError("本次高德查询额度已用完")
-            self.counts[kind] += 1
+            self.counts[kind] = self.counts.get(kind, 0) + 1
             try:
                 result = amap_get(kind, url, key=self.key, **params)
-            except OSError:
+            except (OSError, HTTPException):
                 self._blocked.add(kind)
                 self.issue = "高德服务未连接，相关地点信息待核实"
                 raise
-            if result.get("status", "1") != "1":
+            if not isinstance(result, dict) or result.get("status", "1") != "1":
                 self._blocked.add(kind)
                 self.issue = {
                     "10001": "高德密钥认证失败（10001），请检查 Web 服务 Key",
                     "10003": "高德查询额度已用完",
                     "10009": "高德密钥与接口平台不匹配",
-                }.get(result.get("infocode"), "高德服务未返回可用结果")
+                }.get(
+                    str(result.get("infocode")) if isinstance(result, dict) else "",
+                    "高德服务未返回可用结果",
+                )
                 raise ValueError("高德服务暂不可用")
             self._cache[cache_key] = result
             return result
@@ -185,7 +305,7 @@ class CityTools:
 
     def _search(self, keyword, role=None, *, limit=4):
         args = dict(
-            keywords=text(keyword, 40, "关键词"),
+            keywords=text(keyword, 90, "关键词")[:80],
             region=self.city,
             city_limit="true",
             page_size=limit,
@@ -275,6 +395,12 @@ class CityTools:
 
 
 def route(data):
+    from .maps import route as day_route
+
+    return day_route(data)
+
+
+def manual_route(data):
     city = text(data.get("destination"), 40, "目的地")
     ctx = facts.context(city)
     places, coords = [], []

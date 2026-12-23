@@ -150,9 +150,9 @@ function activityRows(day, destination) {
   }).join('');
 }
 function essentialsHtml(day) {
-  const meals = (day.meals || []).map(meal => `<li><b>${esc(meal.meal_type)} ${esc(meal.time)}</b> · ${esc(meal.place)} <span class="sub">${money(meal.cost)}</span><br><span class="sub">${esc(meal.description)}</span></li>`).join('') || '<li>当天未安排餐饮</li>';
-  const lodging = day.lodging ? `<p><b>${esc(day.lodging.name)}</b></p><p class="sub">${esc(day.lodging.area)} · ${esc(day.lodging.description || '')} · ${money(day.lodging.cost)}</p>` : '<p>返程日，无过夜住宿。</p>';
-  const legs = (day.travel_legs || []).map(leg => `<li><b>${esc(leg.phase)} · ${esc(leg.mode)}</b><br>${esc(leg.from)} → ${esc(leg.to)} <span class="sub">${money(leg.cost)} · 约 ${esc(leg.duration_minutes)} 分钟</span></li>`).join('');
+  const meals = (day.meals || []).map(meal => `<li><b>${esc(meal.meal_type)} ${esc(meal.time)}</b> · ${esc(meal.place)} <span class="sub">${money(meal.cost)}</span><br><span class="sub">${esc(meal.description)}</span>${TripFacts.poi(meal)}</li>`).join('') || '<li>当天未安排餐饮</li>';
+  const lodging = day.lodging ? `<p><b>${esc(day.lodging.name)}</b></p><p class="sub">${esc(day.lodging.area)} · ${esc(day.lodging.description || '')} · ${money(day.lodging.cost)}</p>${TripFacts.poi(day.lodging)}` : '<p>返程日，无过夜住宿。</p>';
+  const legs = (day.travel_legs || []).map(leg => `<li><b>${esc(leg.phase)} · ${esc(leg.mode)}</b><br>${esc(leg.from)} → ${esc(leg.to)} <span class="sub">${money(leg.cost)} · 约 ${esc(leg.duration_minutes)} 分钟</span>${TripFacts.fare(leg)}</li>`).join('');
   return `<div class="essentials">
     <div class="essential"><h5>🍜 餐饮</h5><ul>${meals}</ul></div>
     <div class="essential"><h5>🏨 住宿</h5>${lodging}</div>
@@ -172,8 +172,10 @@ function renderDay() {
     <div class="timeline">${activityRows(day, trip.destination)}</div>
     ${day.weather_backup ? `<p class="trip-note">天气备选 · ${esc(day.weather_backup)}</p>` : ''}
     ${essentialsHtml(day)}
+    ${TripFacts.walks(day)}
   `;
   TripFacts.mount($('day-content'), trip, day, apiPost);
+  TripMap.mount($('day-content').querySelector('.timeline'), trip, day);
   document.querySelectorAll('.day-tab').forEach((tab, idx) => tab.classList.toggle('active', idx === state.dayIndex));
 }
 function renderParsed(parsed) {
@@ -352,7 +354,7 @@ async function runWish(rawText, localOnly = false) {
     trip = {
       ...request, ...runFields(result), id:crypto.randomUUID(), source:state.demo ? 'demo' : 'modelflare',
       days:result.days, complete_plan:true, previous:null, protected_days:[], keep_cost:false, conversation:[],
-      data_note:(result.data_note || '部分景点公布票价见来源面板。食宿、交通及其余费用按全员估算，房源与班次未查询。')
+      data_note:(result.data_note || '部分景点公布票价见来源面板。食宿交通按全员合计，交通报价见明细，实际房源与余票请另行核对。')
                 + (result.memory_warning || '')
     };
     trip.estimated_total = totalCost(trip);

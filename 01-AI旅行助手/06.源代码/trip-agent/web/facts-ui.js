@@ -61,11 +61,82 @@ window.TripFacts = (() => {
     });
   }
 
+  function poi(item) {
+    const p = item?.poi;
+    if (!p?.id || p.name !== (item.place ?? item.name)) return '';
+    const search = 'https://uri.amap.com/search?' + new URLSearchParams({keyword:p.name, city:p.city});
+    const prices = p.role === 'hotel' ? '住宿预算 · 未查房价与库存' :
+      p.per_person ? `人均参考 ¥${p.per_person}` : '餐费按预算预留';
+    const rating = p.rating ? `评分 ${p.rating} / 5` : '暂无评分';
+    return `<div class="merchant-detail"><p>${p.cuisine ? escape(p.cuisine)+' · ' : ''}${escape(rating)} · ${escape(prices)}</p>
+      <p>${escape(p.address || p.district)} ${link(search,'高德')}</p>
+      <details><summary>查看位置与来源</summary>
+      <p>距${escape(p.near)}直线约 ${escape(p.distance_m)} 米</p>
+      ${p.role === 'food' ? `<p>${p.hours ? '常规营业时间 '+escape(p.hours) : '营业时间待查'} · 菜品与忌口需到店确认</p>` : ''}
+      <p>高德 ${escape(p.id)} · ${escape(time(p.checked_at))}</p></details></div>`;
+  }
+
+  function fareText(q) {
+    if (q.status === 'manual') {
+      return `手动录入 · ${q.date} ${q.departure} → ${q.arrival} · ¥${q.high}/人 × ${q.party_size} 人`;
+    }
+    const service = ({amap:'高德跨城规划',published:'12306 票价公告',jisu:'极速数据',juhe:'聚合数据',flight:'聚合数据航班'})[q.provider] || '未查询';
+    const range = q.low && q.low !== q.high ? `¥${q.low}–${q.high}` : `¥${q.high}`;
+    if (q.status === 'unknown') {
+      const reason = ({time_conflict:'班次与游览时间不符',out_of_range:'超出日期范围',unavailable:'服务暂不可用',no_match:'没有可用直达报价',no_key:'未配置票价服务'})[q.reason] || '票价待查';
+      return `${reason} · 仅预留预算`;
+    }
+    const label = q.status === 'quoted' ? '查询报价' : '参考价';
+    const seats = q.status === 'quoted' ? ` · 查询时${q.available === '有' ? '显示有票' : '余票 '+q.available+' 张'}` : ' · 未核实余票';
+    const name = q.number ? `${q.number} ${q.start}–${q.end} · ` : '';
+    const route = `${q.departure} → ${q.arrival}`;
+    return `${service} · ${label} · ${q.date} ${route} · ${name}${q.seat} ${range}/人 × ${q.party_size} 人${seats}`;
+  }
+
+  function fare(leg) {
+    const q = leg.fare;
+    if (!q) return '';
+    const expired = q.status==='quoted' && !(Date.parse(q.checked_at)+5*60000>Date.now());
+    const note = q.status === 'manual' ? '按录入金额计算，未核实余票' :
+      q.status === 'unknown' ? '请在购票时核对' :
+      q.kind === 'flight' ? '直飞参考，不保证含税及行李额' :
+      q.status === 'reference' ? '按单程参考上限计入，未锁定车次' : '请在购票时核对';
+    const source = q.provider === 'published' ? link('https://www.12306.cn/mormhweb/zxdt/202405/t20240502_41893.html','沪杭段票价公告')+' · ' : '';
+    const caveat = q.provider === 'published' ? '2024 年公告适用的沪杭段时速 300 公里及以上动车组，实际折扣请另查' :
+      q.provider === 'amap' && q.reason === 'time_conflict' ? '跨城路线样本时刻与当前日程不符，仅用作价格参考' :
+      q.provider === 'amap' && q.reason === 'no_match' ? '票务查询未匹配到可售班次' : '';
+    return `<div class="merchant-detail fare-detail"><p>${escape(fareText(q))}</p>
+      <p>${expired ? '报价已过期 · ' : ''}${escape(note)} · ${escape(time(q.checked_at))}</p>
+      ${caveat ? '<p>'+escape(caveat)+'</p>' : ''}
+      ${q.kind==='rail' ? source+link('https://kyfw.12306.cn/otn/leftTicketPrice/init','12306 核对票价') : ''}</div>`;
+  }
+
+  function walkText(day) {
+    return (day.transfers || []).map(t => `${t.start} → ${t.end} · ${t.meters} 米 · 步行约 ${t.minutes} 分钟 · 已留 ${t.gap} 分钟${t.gap<t.minutes?'（时间不足）':''}`).join('\n');
+  }
+
+  function walks(day) {
+    if (!day.transfers?.length) return '';
+    return `<details class="walk-detail" ${day.transfers.some(t => t.gap < t.minutes) ? 'open' : ''}><summary>查看 ${day.transfers.length} 段高德步行衔接</summary><p>${escape(walkText(day))}</p></details>`;
+  }
+
+  function sourceNotes(trip) {
+    return (trip.days || []).flatMap(d => {
+      const items = [...(d.meals || []),d.lodging].filter(x => x?.poi);
+      const notes = items.map(({poi:p}) => `${p.name} · 高德 ${p.id} · ${p.address} · ${p.rating ? '评分 '+p.rating : '未收录评分'} · ${p.per_person ? '人均参考 ¥'+p.per_person : '仅预留预算'}${p.hours?' · '+p.hours:''}`);
+      (d.travel_legs || []).filter(l => l.fare).forEach(l => notes.push(fareText(l.fare)+' · '+l.fare.checked_at));
+      if (d.transfers?.length) notes.push(...walkText(d).split('\n'));
+      return notes.map(note => `- 第${d.day}天 ${note}`);
+    }).join('\n');
+  }
+
   function markdown(trip) {
-    if (!trip.evidence) return '\n\n数据来源尚未逐项核验。';
+    const sources = sourceNotes(trip);
+    const extra = sources ? '\n\n## 食宿和交通依据\n\n'+sources : '';
+    if (!trip.evidence) return '\n\n数据来源尚未逐项核验。'+extra;
     return '\n\n## 数据依据\n\n' + trip.evidence.notice + '\n\n' + trip.evidence.activities.map(r =>
       `- 第${r.day}天 ${r.name}：[${r.source_label || '待核实'}](${r.url || ''})；资料核对 ${r.checked_at || '无'}；${r.ticket ? `成人参考票价 ¥${r.ticket.unit_price}，状态 ${isCurrent(r.ticket) ? '官网公布票价' : '历史参考价，待复查'}，核对 ${r.ticket.checked_at}` : '票价未核验'}`
-    ).join('\n');
+    ).join('\n') + extra;
   }
-  return {request, mount, markdown};
+  return {request, mount, markdown, poi, fare, walks, walkText, fareText};
 })();

@@ -18,7 +18,10 @@
 | web/wish.js | 一句话入口的本地日期、预算、人数和城市解析 |
 | web/demo.html、demo.js、demo.css | 一句话输入、本地解析、示例、预算环图、分享及保存到工作台 |
 | trip/gateway.py | 外部密钥、Modelflare 请求、JSON 解析及工具返回 |
-| trip/tools.py | 天气缓存、高德地点与步行查询、地图定位及 OSRM |
+| trip/tools.py、trip/places.py | 高德限速、地点与营业时间解析、天气缓存、步行及 OSRM |
+| trip/itinerary.py | 按可改日期匹配餐厅、酒店，复核真实步行间隔和全程费用 |
+| trip/fares.py | 高铁与直飞查询、参考价、可用性与方向约束 |
+| trip/maps.py | 当天地图、坐标核对、高德静态底图和分段降级 |
 | trip/domain.py | 参数、时间、旅行费用、保护日期和局部合并 |
 | trip/demo.py、trip/chengdu.json | 内置上海至成都样例，使用本地规则 |
 | web/ | 复用原来的行程工作台、地图和本地存储，展示进度及审查结论 |
@@ -27,7 +30,7 @@
 
 | 方法与路径 | 行为 |
 | --- | --- |
-| GET /api/health | 查看模型名、密钥文件是否已配置、高德开关和架构 |
+| GET /api/health | 返回模型、架构、密钥配置状态，railway 为 jisu、juhe、amap 或空字符串，flight 为布尔值 |
 | POST /api/trips/generate | 发送行程表单，生成计划 |
 | POST /api/trips/revise | 发送当前行程、修改指令、日期保护、费用限制及对话，返回提案 |
 | POST /api/trips/example | 根据提供的城市、日期、人数和预算构造有来源的示例，省略参数时使用默认值 |
@@ -35,7 +38,7 @@
 | POST /api/demo/generate | 发送空对象获取固定示例和流程记录 |
 | POST /api/demo/revise | 以本地规则调整示例行程 |
 | POST /api/weather/forecast | 提交 destination、start_date、end_date，返回 status、days 与 guidance，供工作台刷新 |
-| POST /api/map/day | 按活动顺序返回人工参考坐标与 OSRM 步行路线，跳过留白，缺少可靠坐标时提示地图搜索 |
+| POST /api/map/day | 按服务端核对的地点返回当天底图、坐标与分段步行路线，跳过留白。仅在点开地图后调用 |
 | POST /api/memory/profile | 用空对象读取 version、items 和可选字段 fields |
 | POST /api/memory/learn | 提交 version 和 text，在本机提取用户主动要求保存的偏好 |
 | POST /api/memory/update | 提交 version、key 和 value，value 为 null 时删除该偏好 |
@@ -58,6 +61,27 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 [主分支的实现与验证记录](../../12.真实数据与长行程修复/实现与验证.md)保留原始验证环境与数据范围。
 
+## 食宿与城际交通
+
+在工作台填入「上海到杭州，2 人高铁往返，住同一家酒店两晚，第二天午餐吃杭帮菜」。生成后查看「当天生活与交通安排」。餐厅人均价按人数相乘并向上取整，缺失时沿用预算。出发前、自备、返程途中等餐食不强行改成目的地商家。酒店匹配给出名称、地址、评分和高德入口，金额仍为每晚全员预算。周营业时间只用作筛选，菜单、忌口、实际营业和房态请再核对。
+
+| 交通来源 | 返回内容和金额处理 |
+| --- | --- |
+| 已配置 jisu 或 juhe | 按方向、日期、车站、席别、查询时余票及游览时段选直达车次。可用时为 `quoted`，显示查询时间，超过 5 分钟标为已过期 |
+| 高德跨城路线 | 提取单个直达铁路段的席别报价。多价按上限估算，`reference` 不指定可售车次 |
+| 沪杭票价公告 | 限上海虹桥与杭州东对应高速列车，显示公布价参考，其他线路不套用 |
+| 已配置 flight | 查询覆盖城市间当日直飞航班的参考价，含税、行李额及余票需另查 |
+| 暂无匹配 | `unknown` 保留预算，说明无密钥、无直达、时段冲突或服务不可用等原因 |
+| 工作台「录入已查票价」 | `manual` 记录单程每人单价和录入时间，修改受日期锁和预算约束，支持撤销 |
+
+服务端不会登录或抓取 12306。铁路密钥按 jisu、juhe 顺序选择一家。航班独立配置，样例不会触发上述查询。配置方法见[部署说明](../../07.部署文件/部署说明.md)。
+
+## 当天路线地图
+
+两个页面共用 `web/route-map.js`。请求体包含 `destination` 和 `activities`，最多 10 个地点。每项填 `place`，可选 `role` 为 sights、food、hotel。商户须附带高德 `place_id`。示例行程传 `demo: true`。服务端忽略客户端坐标，按名称、城市及编号复核。返回 `points`、`kind`、`expires_at` 等。高德分支另有 `system=GCJ-02`、`frame`、`backdrop`、`segments` 和 `skipped`。
+
+点击「只看景点」或「含餐饮住宿」切换路线，地点列表和编号可定位。部分地点无法解析时给出提示，断开的路段不累计为全程步行。底图只做临时缓存，导出保留商户、交通来源和步行明细。
+
 ## 结果校验
 
 生成与修改在服务端检查活动和每餐 60 分钟的占用时段、跨午夜、往返日期与方向、正数总价及预算上限。支持带城市前缀的车站或机场名。返回 `checks.items` 的每个核对项包含 id、label、status、detail。票价、房源与开放情况仍需确认。摘要金额以明细为准。
@@ -66,9 +90,9 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ## 工作流与天气
 
-健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、官网票价核对和天气及专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。规则校验、天气复核、场馆核对、模型审查共用一次返工机会。图不持久化原始对话。
+健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、景点票价核对、城际票价、天气与专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。草案生成后再处理商户与交通。规则校验、天气复核、场馆核对、模型审查共用一次返工机会。图不持久化原始对话。
 
-请求成功时会返回 `elapsed_s`、`calls`、`usage` 和 `amap_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行和缓存命中次数。服务端不根据 token 猜测账单。
+请求成功时会返回 `elapsed_s`、`calls`、`usage`、`amap_usage` 和 `fare_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行、地理编码、跨城和缓存命中次数。`fare_usage.requests` 记录额外供应商请求次数。服务端不根据 token 猜测账单。
 
 返回 weather 为原始逐日预报，weather_guide 为日期到建议的映射，outdoor_places 为按天编号的露天地点索引。日期状态 level 可取 unknown、normal、caution 或 alert。checks.weather_exposure 列出本次规划受天气影响的地点。每日可选 weather_backup 字符串在修改预览、每日卡片和导出中展示。规则阈值及限制见[系统架构](../../04.架构设计/系统架构.md)。
 

@@ -3,12 +3,13 @@
 from operator import or_
 from typing import Annotated
 
-import facts
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from typing_extensions import TypedDict
 
-from . import constraints, domain, venues, weather
+import facts
+
+from . import constraints, domain, itinerary, venues, weather
 from .gateway import GatewayError
 
 
@@ -23,6 +24,9 @@ class PlanningState(ResearchResult, total=False):
     trip: dict
     sparse_policy: str
     tickets: dict
+    fares: dict
+    prepared: tuple
+    walk_notes: list[str]
     current_days: list
     previous_total: int
     revision: dict
@@ -51,6 +55,20 @@ BRIEF = (*TRIP, "brief", "weather_guide", "indoor_priority_dates", "closed_venue
 def scoped(state, role):
     """Send only the editable days, with distinct inputs for each stage of a revision."""
     request = select(state, *(TRIP if role == "needs" else BRIEF))
+    if role in ("planner", "transport") and state.get("fares"):
+        request["fares"] = {
+            phase: select(
+                data,
+                "status",
+                "date",
+                "total",
+                "seat",
+                "departure",
+                "arrival",
+                *(("number", "start", "end") if data["status"] == "quoted" else ()),
+            )
+            for phase, data in state["fares"].items()
+        }
     if role != "needs":
         raw = state["weather"]["days"]
         request["weather_guide"] = {
@@ -62,7 +80,11 @@ def scoped(state, role):
         }
     if role == "reviewer":
         proposal = state["proposal"]
-        days = [d for d in proposal["days"] if d["day"] in proposal["changed_days"]]
+        days = [
+            dict(domain.clean_day(d, d["day"], state["trip"]["duration"]), **select(d, "transfers"))
+            for d in proposal["days"]
+            if d["day"] in proposal["changed_days"]
+        ]
         request["proposal"] = {
             "days": days,
             "checks": {
@@ -80,6 +102,7 @@ def scoped(state, role):
     if "revision" not in request:
         if role not in ("needs", "reviewer"):
             request["budget_guide"] = constraints.budget_guide(request["trip"])
+            request["budget_guide"].pop("ticket_per_direction", None)
         return request
     limits = request["revision"].copy()
     request["revision"] = limits
@@ -87,7 +110,10 @@ def scoped(state, role):
     if role not in ("needs", "planner"):
         limits.pop("conversation", None)
     visible = [d for d in request["current_days"] if d["day"] in allowed]
-    request["current_days"] = visible
+    # Keep supplier snapshots out of the model context. A locked day stays byte-for-byte local.
+    request["current_days"] = [
+        domain.clean_day(d, d["day"], state["trip"]["duration"]) for d in visible
+    ]
     request["unchanged_cost"] = state["previous_total"] - domain.total(visible)
     ceiling = request["trip"]["budget"]
     if limits["keep_cost"]:
@@ -110,7 +136,7 @@ def scoped(state, role):
                     }.get(role, ()),
                 ),
             )
-            for d in visible
+            for d in request["current_days"]
         ]
     if "weather_guide" in request:
         request["weather_guide"] = {
@@ -132,6 +158,19 @@ def prepare(state: PlanningState, runtime: Runtime):
 def ticket_prices(state: PlanningState, runtime: Runtime):
     team = runtime.context
     return {"tickets": facts.warm_tickets(team.catalog, team.ticket_lookup)}
+
+
+def fare_search(state: PlanningState, runtime: Runtime):
+    team = runtime.context
+    quotes = team.fares.preview()
+    if quotes:
+        known = sum(q["status"] != "unknown" for q in quotes.values())
+        team.report(
+            "fares",
+            "done" if known else "warning",
+            f"获得 {known}/{len(quotes)} 段价格信息，参考价不保证可购",
+        )
+    return {"fares": quotes}
 
 
 def needs(state: PlanningState, runtime: Runtime):
@@ -201,11 +240,41 @@ def compose(state: PlanningState, runtime: Runtime):
         return {"draft": None, "attempt": attempt, "issue": str(exc)[:450]}
 
 
-def rules(state: PlanningState, runtime: Runtime):
+def resolve_stops(state: PlanningState, runtime: Runtime):
     team = runtime.context
     try:
         team.catalog["tickets"] = state["tickets"]
-        proposal = domain.review(state["draft"], state, team.catalog)
+        prepared = domain.prepare_days(state["draft"], state, team.catalog)
+        notes = itinerary.Itinerary(team, state, prepared[0], prepared[1]).apply()
+        return {"prepared": prepared, "walk_notes": notes}
+    except ValueError as exc:
+        return {"issue": str(exc)[:450]}
+
+
+def rules(state: PlanningState, runtime: Runtime):
+    team = runtime.context
+    try:
+        proposal = domain.review(state["draft"], state, team.catalog, prepared=state["prepared"])
+        if state["walk_notes"]:
+            proposal["checks"]["items"].append(
+                dict(
+                    id="walk_gaps",
+                    label="步行时间不足",
+                    status="unverified",
+                    detail="。".join(state["walk_notes"][:5]),
+                )
+            )
+        for d in proposal["days"]:
+            for leg in d["travel_legs"]:
+                if (q := leg.get("fare")) and q.get("status") == "unknown":
+                    proposal["checks"]["items"].append(
+                        dict(
+                            id="fare_" + leg["phase"],
+                            label=leg["phase"] + "票价待查",
+                            status="unverified",
+                            detail="未获取可用票价，交通金额仅作为预算预留。",
+                        )
+                    )
         constraints.validate(proposal, state)
         if team.recall:
             constraints.diet_reminder(proposal, team.recall.hints)
@@ -328,10 +397,12 @@ def build_workflow(supervisor_type, specialists):
     for node in (
         prepare,
         ticket_prices,
+        fare_search,
         needs,
         weather_analysis,
         dispatch,
         compose,
+        resolve_stops,
         rules,
         weather_review,
         venue_review,
@@ -343,14 +414,15 @@ def build_workflow(supervisor_type, specialists):
     graph.add_edge(START, "prepare")
     graph.add_edge("prepare", "needs")
     graph.add_edge("prepare", "ticket_prices")
+    graph.add_edge("prepare", "fare_search")
     graph.add_node("research", generation_research(supervisor_type, specialists))
     graph.add_conditional_edges(
         "prepare",
         lambda s: "weather_analysis" if "revision" in s else "research",
         ["weather_analysis", "research"],
     )
-    graph.add_edge(["needs", "ticket_prices", "research"], "compose")
-    graph.add_edge(["needs", "ticket_prices", "weather_analysis"], "dispatch")
+    graph.add_edge(["needs", "ticket_prices", "fare_search", "research"], "compose")
+    graph.add_edge(["needs", "ticket_prices", "fare_search", "weather_analysis"], "dispatch")
 
     # Revision roles depend on the needs analysis. A timing-only edit skips all specialists.
     for role in specialists:
@@ -361,7 +433,8 @@ def build_workflow(supervisor_type, specialists):
     )
 
     for source, target in (
-        ("compose", "rules"),
+        ("compose", "resolve_stops"),
+        ("resolve_stops", "rules"),
         ("rules", "weather_review"),
         ("weather_review", "venue_review"),
         ("venue_review", "audit"),

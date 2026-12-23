@@ -1,1 +1,15 @@
 .facts-card{margin:22px 0;padding:24px;background:#f5f8ff;border:1px solid #dbe5f5;border-radius:20px;color:#22334e;font-size:14px;line-height:1.7}.facts-heading{display:flex;justify-content:space-between;align-items:center;gap:16px}.facts-card h4{font-size:20px;margin:5px 0 12px}.facts-kicker{color:#5574a6;font-size:11px;letter-spacing:2px}.facts-item{padding:16px 0;border-top:1px solid #dce4f1}.facts-item p{margin:6px 0}.facts-card a{color:#295faf;text-decoration:underline;overflow-wrap:anywhere}.facts-badge{display:inline-block;margin-left:8px;border-radius:6px;background:#e4ecfa;color:#3b5882;padding:1px 7px;font-size:11px}.facts-badge.verified{background:#dcefe5;color:#246b4d}.facts-badge.pending{background:#fff0d5;color:#85601b}.facts-muted,.facts-card small{color:#67778c}.facts-budget{padding:12px;background:#fff;border-radius:10px}.facts-card button,.facts-dialog button{border:1px solid #c6d5ea;background:white;color:#2a4f84;padding:10px 14px;border-radius:10px;cursor:pointer}.facts-card button:disabled{opacity:.6}.facts-dialog{width:min(540px,calc(100% - 32px));border:1px solid #d5e1f3;border-radius:22px;padding:28px;line-height:1.8;color:#22334e}.facts-dialog::backdrop{background:#142a4e80;backdrop-filter:blur(4px)}.facts-dialog h3{font-size:23px;line-height:1.5}.facts-actions{display:flex;gap:12px;justify-content:flex-end;margin-top:24px;flex-wrap:wrap}.facts-dialog .facts-primary{background:#285eaa;color:#fff;border-color:#285eaa}@media(max-width:600px){.facts-card{padding:17px}.facts-heading{align-items:flex-start;flex-direction:column}}
+.merchant-detail{margin:7px 0;padding-left:10px;border-left:2px solid #a2d1ca;font-size:12px;line-height:1.65;color:#3b625d;min-width:0;overflow-wrap:anywhere;font-weight:400}
+.fare-detail{border-color:#abccec;color:#395976}
+.merchant-detail p,.essential-row .merchant-detail p{color:inherit;font-size:12px;line-height:1.6;margin:3px 0;font-weight:400}
+.merchant-detail a,.walk-detail summary{color:#286299;font-weight:600;text-underline-offset:3px}
+.merchant-detail details{margin-top:5px}
+.merchant-detail summary,.walk-detail summary{cursor:pointer;font-size:12px}
+.walk-detail{margin-top:12px;background:#f1f7fd;border:1px solid #dbe9f8;padding:11px 15px;border-radius:10px;overflow-wrap:anywhere}
+.walk-detail p{font-size:13px;line-height:1.75;color:#395976;white-space:pre-line;margin:7px 0 0}
+.fare-editor{margin:10px 0 4px;font-size:13px;color:#395976}
+.fare-editor summary{cursor:pointer;font-weight:600}
+.fare-editor form,.fare-editor label{display:grid;gap:7px;min-width:0;margin:6px 0}
+.fare-editor input{width:100%;min-width:0;border:1px solid #b9cddd;padding:8px 10px;border-radius:7px;background:#fff;color:#18364d;font:inherit}
+.fare-editor output{font-size:12px;line-height:1.6}
+.fare-editor button{justify-self:start;border:0;padding:7px 12px;background:#215c78;border-radius:7px;color:#fff;cursor:pointer;font:inherit}

@@ -10,7 +10,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import facts
-from trip import domain
+from trip import domain, fares
 
 try:
     from trip.agents import Supervisor
@@ -172,6 +172,8 @@ class Handler(SimpleHTTPRequestHandler):
                     ready=bool(secret()),
                     provider="Modelflare",
                     model=MODEL,
+                    railway=fares.configured() or ("amap" if valid_amap_key(amap) else ""),
+                    flight=bool(secret("flight")),
                     amap=valid_amap_key(amap),
                     amap_status="configured"
                     if valid_amap_key(amap)

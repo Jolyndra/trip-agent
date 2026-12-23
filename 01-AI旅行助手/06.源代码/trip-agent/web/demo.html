@@ -8,7 +8,9 @@
   <title>Trip Agent · 一句话旅行 Demo</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo.css?v=2">
-  <link rel="stylesheet" href="/facts-ui.css?v=2">
+  <link rel="stylesheet" href="/facts-ui.css?v=3">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/route-map.css?v=7">
   <style>
     .sample-only{border:none;background:transparent;font:inherit;color:inherit;text-decoration:underline;cursor:pointer}
     .progress-head strong{min-width:0;overflow-wrap:anywhere}
@@ -109,9 +111,11 @@
   </footer>
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p style="color:#fff;text-align:center;padding:20px">这个演示需要启用 JavaScript。</p></noscript>
-  <script src="/api.js" defer></script>
+  <script src="/api.js?v=2" defer></script>
   <script src="/wish.js" defer></script>
-  <script src="/facts-ui.js?v=2" defer></script>
-  <script src="/demo.js?v=5" defer></script>
+  <script src="/facts-ui.js?v=3" defer></script>
+  <script src="/vendor/leaflet/leaflet.js" defer></script>
+  <script src="/route-map.js?v=7" defer></script>
+  <script src="/demo.js?v=6" defer></script>
 </body>
 </html>

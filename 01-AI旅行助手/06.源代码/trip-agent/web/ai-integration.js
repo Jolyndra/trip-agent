@@ -96,6 +96,7 @@ function checkNotes(checks) {
 
 function fieldText(day, field) {
   switch (field) {
+    case 'transfers': return TripFacts.walkText(day) || '无';
     case 'transport_cost': return money(day.transport_cost);
     case 'activities': return day.activities.map(a => `${a.time} ${a.place}（${a.category}） · ${a.duration_minutes} 分钟 · ${money(a.cost)}\n${a.description}`).join('\n');
     case 'meals': return day.meals.map(m => `${m.time} ${m.meal_type} ${m.place} · ${money(m.cost)}\n${m.description}`).join('\n');
@@ -135,6 +136,8 @@ function describeRun(result) {
     }
     if (u?.retries) title.textContent += ' · ' + u.retries + ' 次重试';
     const amap = result.amap_usage;
+    if (result.fare_usage?.requests) title.textContent += ' · 票务查询 ' + result.fare_usage.requests + ' 次';
+    if (amap?.transit) title.textContent += ' · 高德跨城 ' + amap.transit + ' 次';
     if (amap?.search || amap?.walk) {
       title.textContent += ' · 高德地点 ' + amap.search + ' 次，步行 ' + amap.walk + ' 次';
       if (amap.cache_hits) title.textContent += '，缓存命中 ' + amap.cache_hits + ' 次';
@@ -202,6 +205,60 @@ function persistTripState() {
   catch { toast('浏览器存储空间不足'); }
 }
 
+function mountFareEditor(row, trip, day, leg) {
+  const kind = leg.fare?.kind || (/高铁|动车|火车/.test(leg.mode) ? 'rail' : /航班|机票|飞机/.test(leg.mode) ? 'flight' : '');
+  if (!kind || trip.source === 'demo') return;
+  const details = document.createElement('details');
+  details.className = 'fare-editor';
+  details.innerHTML = `<summary>录入已查票价</summary><form>
+    <label>单程每人（元）<input type="number" required min="0.01" max="100000" step="0.01" placeholder="含税实付单价" inputmode="decimal"></label>
+    <output aria-live="polite"></output><button type="submit">计入预算</button></form>`;
+  const input = details.querySelector('input');
+  const hint = details.querySelector('output');
+  const subtotal = () => Math.ceil(Math.round(input.valueAsNumber * 100) * trip.party_size / 100);
+  input.oninput = () => {
+    hint.textContent = input.validity.valid
+      ? `${trip.party_size} 人合计 ${money(subtotal())}，不足一元向上取整`
+      : '请填写有效单价，最多两位小数';
+  };
+  if (leg.fare?.status === 'manual') {
+    input.value = leg.fare.high;
+    input.oninput();
+  }
+  details.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    if (trip !== current || !details.isConnected || !input.validity.valid) return;
+    if (trip.protected_days?.includes(day.day)) return toast('请先解除当天保护');
+    const cost = subtotal();
+    if (cost > 100000 || total(copy(trip)).estimated_total + cost - leg.cost > trip.budget ||
+        (trip.keep_cost && cost > leg.cost)) return toast('修改超出费用限制');
+    const old = copy(trip);
+    old.previous = null;
+    delete old.memory_undo;
+    delete trip.memory_undo;
+    trip.previous = old;
+    leg.cost = cost;
+    leg.description = '按录入的单程票价计算。班次、时间与余票待核实。';
+    leg.fare = {
+      provider:'user', status:'manual', kind, date:dayDate(trip,day.day),
+      departure:leg.from, arrival:leg.to, low:input.valueAsNumber, high:input.valueAsNumber,
+      total:cost, party_size:trip.party_size, checked_at:new Date().toISOString()
+    };
+    delete trip.checks;
+    delete trip.summary;
+    trip.trace = [];
+    total(trip);
+    if (trip.evidence?.budget) {
+      const b = trip.evidence.budget;
+      b.total = trip.estimated_total;
+      b.estimated_remainder = b.total - (b.published_ticket_total || 0);
+    }
+    save(trip);
+    toast(`已更新${leg.phase}票价，全程估算 ${money(trip.estimated_total)}`);
+  };
+  row.append(details);
+}
+
 function renderCostsAndEssentials(trip) {
   if (!trip.complete_plan) return;
   const totals = trip.days.reduce((sum, day) => {
@@ -213,12 +270,14 @@ function renderCostsAndEssentials(trip) {
   }, {activities:0, meals:0, lodging:0, transport:0});
   document.querySelector('.stats').insertAdjacentHTML('afterend', `<div class="expense-breakdown"><span>费用构成 · ${esc(trip.party_size)} 人合计</span><b>景点体验 ${money(totals.activities)}</b><b>餐饮 ${money(totals.meals)}</b><b>住宿 ${money(totals.lodging)}</b><b>交通 ${money(totals.transport)}</b></div>`);
   const day = trip.days[selected] || trip.days[0];
-  const mealRows = (day.meals || []).map(meal => `<div class="essential-row"><span>${esc(meal.time)} · ${esc(meal.meal_type)}</span><strong>${esc(meal.place)}</strong><small>${esc(meal.description)}</small><b>${money(meal.cost)}</b></div>`).join('') || '<p>当天未安排餐饮。</p>';
-  const lodging = day.lodging ? `<div class="essential-row"><strong>${esc(day.lodging.name)}</strong><span>${esc(day.lodging.area)}</span><small>${esc(day.lodging.description)}</small><b>${money(day.lodging.cost)}</b></div>` : '<p>返程日，无过夜住宿。</p>';
-  const legs = (day.travel_legs || []).map(leg => `<div class="essential-row"><span>${esc(leg.phase)} · ${esc(leg.mode)}</span><strong>${esc(leg.from)} → ${esc(leg.to)}</strong><small>${esc(leg.description)} · 参考约 ${esc(leg.duration_minutes)} 分钟</small><b>${money(leg.cost)}</b></div>`).join('');
+  const mealRows = (day.meals || []).map(meal => `<div class="essential-row"><span>${esc(meal.time)} · ${esc(meal.meal_type)}</span><strong>${esc(meal.place)}</strong><small>${esc(meal.description)}</small>${TripFacts.poi(meal)}<b>${money(meal.cost)}</b></div>`).join('') || '<p>当天未安排餐饮。</p>';
+  const lodging = day.lodging ? `<div class="essential-row"><strong>${esc(day.lodging.name)}</strong><span>${esc(day.lodging.area)}</span><small>${esc(day.lodging.description)}</small>${TripFacts.poi(day.lodging)}<b>${money(day.lodging.cost)}</b></div>` : '<p>返程日，无过夜住宿。</p>';
+  const legs = (day.travel_legs || []).map(leg => `<div class="essential-row"><span>${esc(leg.phase)} · ${esc(leg.mode)}</span><strong>${esc(leg.from)} → ${esc(leg.to)}</strong><small>${esc(leg.description)} · 参考约 ${esc(leg.duration_minutes)} 分钟</small>${TripFacts.fare(leg)}<b>${money(leg.cost)}</b></div>`).join('');
   const card = document.createElement('section');
   card.className = 'trip-essentials';
-  card.innerHTML = `<div class="essentials-heading"><span class="section-kicker">STAY · EAT · MOVE</span><h4>当天生活与交通安排</h4><p>金额均为全员规划估算，房源、票价和班次尚未查询。</p></div><div class="essential-grid"><article><h5>🍜 餐饮</h5>${mealRows}</article><article><h5>⌂ 住宿</h5>${lodging}</article><article><h5>↗ 交通</h5><div class="essential-row"><span>市内交通</span><strong>${esc(day.transport_plan || '按当日行程选择')}</strong><b>${money(day.transport_cost)}</b></div>${legs}</article></div>`;
+  card.innerHTML = `<div class="essentials-heading"><span class="section-kicker">STAY · EAT · MOVE</span><h4>当天生活与交通安排</h4><p>按全员合计。餐厅人均仅作参考，住宿金额为预算，票价来源见对应行程。</p></div><div class="essential-grid"><article><h5>🍜 餐饮</h5>${mealRows}</article><article><h5>⌂ 住宿</h5>${lodging}</article><article><h5>↗ 交通</h5><div class="essential-row"><span>市内交通</span><strong>${esc(day.transport_plan || '按当日行程选择')}</strong><b>${money(day.transport_cost)}</b></div>${legs}</article></div>${TripFacts.walks(day)}`;
+  const rows = card.querySelectorAll('article:last-child .essential-row');
+  (day.travel_legs || []).forEach((leg,i) => mountFareEditor(rows[i + 1], trip, day, leg));
   document.querySelector('.timeline').after(card);
 }
 
@@ -430,7 +489,7 @@ async function checkProvider() {
     dot.className = 'status-dot' + (state.ready ? '' : ' status-off');
     tag.replaceChildren(dot, state.ready ? state.model + ' · 已配置' : '本地示例可用');
     document.querySelector('.form-footnote').textContent = state.ready
-      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : state.amap_status === 'invalid_format' ? '高德密钥格式需检查' : '地点待核实') + ' · 部分票价有来源可查'
+      ? 'Modelflare · 多次模型调用按量计费 · ' + (state.amap ? '高德地点查询已配置' : state.amap_status === 'invalid_format' ? '高德密钥格式需检查' : '地点待核实') + (state.railway === 'amap' ? ' · 高德铁路参考价' : state.railway ? ' · 火车票查询已配置' : ' · 铁路票价待查') + (state.flight ? ' · 机票查询已配置' : '')
       : '生成新行程需配置 Modelflare 密钥，可先尝试完整示例。';
   } catch { tag.textContent = '请检查本地服务'; }
 }

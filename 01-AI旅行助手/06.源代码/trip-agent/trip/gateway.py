@@ -33,8 +33,19 @@ def valid_amap_key(value):
     return bool(re.fullmatch(r"[0-9A-Za-z]{32}", value))
 
 
+KEY_FILES = {
+    "modelflare": "TRIP_AGENT_KEY_FILE",
+    "amap": "TRIP_AGENT_AMAP_KEY_FILE",
+    "jisu": "TRIP_AGENT_JISU_KEY_FILE",
+    "juhe": "TRIP_AGENT_JUHE_KEY_FILE",
+    "flight": "TRIP_AGENT_FLIGHT_KEY_FILE",
+}
+
+
 def secret(kind="modelflare"):
-    variable = "TRIP_AGENT_KEY_FILE" if kind == "modelflare" else "TRIP_AGENT_AMAP_KEY_FILE"
+    variable = KEY_FILES.get(kind)
+    if not variable:
+        return ""
     default = Path.home() / ".trip-agent" / (kind + ".key")
     try:
         path = Path(os.environ.get(variable) or default).expanduser().resolve()

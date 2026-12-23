@@ -2,6 +2,7 @@
 
 import re
 from datetime import date, datetime, timedelta, timezone
+from unicodedata import normalize as normalize_unicode
 
 import facts
 
@@ -18,6 +19,7 @@ CHANGE_FIELDS = {
     "transport_plan": "市内交通安排",
     "transport_cost": "市内交通费用",
     "weather_backup": "天气备选",
+    "transfers": "地点间步行",
 }
 COST_LOCK = re.compile(
     r"(?:花费|费用|成本|预算|总价)(?:(?:不能|不要|不得|不再|别|不)(?:增加|提高|上涨|变多|涨)|(?:保持)?不变)"
@@ -174,10 +176,21 @@ def clean_day(raw, n, count):
         return number(item.get("cost"), 0, 100000, label + "费用")
 
     def fields(item, *names):
-        return {
+        out = {
             key: text(item.get(key), 240 if key == "description" else 90, label + key)
             for key in names
         }
+        if "time" in out:
+            # Unambiguous model variations only. Keep the stored representation sortable.
+            value = normalize_unicode("NFKC", out["time"])
+            if re.fullmatch(r"[0-9]{1,2}:[0-9]{2}", value):
+                value = value.zfill(5)
+            try:
+                clock(value)
+            except ValueError:
+                raise ValueError(f"{label}{item.get('meal_type', '活动')}时间应为 HH:MM") from None
+            out["time"] = value
+        return out
 
     activities = []
     for item in rows(raw.get("activities"), 1, 6, label + "活动"):
@@ -205,7 +218,6 @@ def clean_day(raw, n, count):
 
     meals = []
     for item in rows(raw.get("meals"), 1, 3, label + "餐饮"):
-        clock(item.get("time"))
         meals.append(
             dict(**fields(item, "meal_type", "time", "place", "description"), cost=cost(item))
         )
@@ -267,10 +279,87 @@ def clean_day(raw, n, count):
     return day
 
 
+def _snapshot(source, target, field, allowed):
+    # Existing day snapshots are for display and undo only. Do not pass them to
+    # suppliers or trust them as fresh evidence, and never accept them from a model.
+    value = source.get(field)
+    if isinstance(value, dict):
+        obj = {
+            k: v
+            for k, v in value.items()
+            if k in allowed
+            and (
+                v is None
+                or isinstance(v, str)
+                and len(v) <= 200
+                or type(v) in (int, float)
+                and 0 <= v <= 1000000
+            )
+        }
+        if obj:
+            target[field] = obj
+
+
 def normalize(days, count):
-    return [
-        clean_day(item, i, count) for i, item in enumerate(rows(days, count, count, "行程天数"), 1)
-    ]
+    result = []
+    merchant = {
+        "id",
+        "name",
+        "role",
+        "city",
+        "address",
+        "district",
+        "rating",
+        "checked_at",
+        "per_person",
+        "hours",
+        "hours_status",
+        "price_type",
+        "distance_m",
+        "near",
+        "cuisine",
+    }
+    fare = {
+        "kind",
+        "provider",
+        "status",
+        "date",
+        "number",
+        "departure",
+        "arrival",
+        "start",
+        "end",
+        "seat",
+        "low",
+        "high",
+        "total",
+        "available",
+        "party_size",
+        "checked_at",
+        "reason",
+    }
+    for i, item in enumerate(rows(days, count, count, "行程天数"), 1):
+        day = clean_day(item, i, count)
+        for raw, meal in zip(item["meals"], day["meals"]):
+            _snapshot(raw, meal, "poi", merchant)
+        if day["lodging"]:
+            _snapshot(item["lodging"], day["lodging"], "poi", merchant)
+        for raw, leg in zip(item["travel_legs"], day["travel_legs"]):
+            _snapshot(raw, leg, "fare", fare)
+        if item.get("transfers"):
+            day["transfers"] = []
+            for hop in rows(item["transfers"], 1, 10, "步行衔接"):
+                day["transfers"].append(
+                    dict(
+                        start=text(hop.get("start"), 90, "起点"),
+                        end=text(hop.get("end"), 90, "终点"),
+                        meters=number(hop.get("meters"), 1, 100000, "距离"),
+                        minutes=number(hop.get("minutes"), 1, 1440, "步行时间"),
+                        gap=number(hop.get("gap"), 0, 1440, "可用时间"),
+                    )
+                )
+        result.append(day)
+    return result
 
 
 def total(days):
@@ -368,7 +457,7 @@ def check_items(trip, limits, changed, price, previous):
                 id="price_verification",
                 label="票价与开放情况待核实",
                 status="unverified",
-                detail="部分景点公布价见来源面板。未接入实时余票、房源和班次，请核实临时营业与其余费用。",
+                detail="未接入酒店库存及预订。请在出发前复查票价、余票、房源及营业时间。",
             ),
         ]
     )
@@ -409,7 +498,7 @@ def restore_generation(patch, original, count):
     return dict(days=days, summary=patch.get("summary") or original.get("summary"))
 
 
-def review(draft, state, catalog=None):
+def prepare_days(draft, state, catalog=None):
     trip = state["trip"]
     count = trip["duration"]
     old = state.get("current_days")
@@ -429,6 +518,8 @@ def review(draft, state, catalog=None):
             if limits.get("keep_lodging"):
                 change = dict(change, lodging=old[n - 1]["lodging"])
             days[n - 1] = clean(change, n)
+            if limits.get("keep_lodging"):
+                days[n - 1]["lodging"] = old[n - 1]["lodging"]
             seen.add(n)
     else:
         raw = rows(draft.get("days"), count, count, "行程天数")
@@ -437,6 +528,7 @@ def review(draft, state, catalog=None):
     check_travel_legs(days, trip["origin"], trip["destination"], count)
     seen = {n for n in seen if not old or days[n - 1] != old[n - 1]}
     references = venues.screen(days, trip, seen)
+    warnings = []
     if catalog is not None:
         warnings = facts.ground(
             days,
@@ -446,6 +538,14 @@ def review(draft, state, catalog=None):
             price_days=seen,
             preserve_legacy=bool(old),
         )
+    return days, seen, references, warnings
+
+
+def review(draft, state, catalog=None, *, prepared=None):
+    trip = state["trip"]
+    old = state.get("current_days")
+    limits = state.get("revision", {})
+    days, seen, references, warnings = prepared or prepare_days(draft, state, catalog)
     changed = [i for i in sorted(seen) if not old or days[i - 1] != old[i - 1]]
     if not changed:
         raise ValueError("修改前后内容没有变化")

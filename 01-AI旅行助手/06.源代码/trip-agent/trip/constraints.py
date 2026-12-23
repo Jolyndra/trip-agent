@@ -68,6 +68,39 @@ def agenda_gaps(day):
     return gaps
 
 
+def check_locked_visits(days, limits):
+    """Fail early only for explicit visits that would duplicate an uneditable day."""
+    clauses = re.split("[,。;!]", _plain(limits["instruction"]))
+    conflicts = []
+    for day in days:
+        n = day["day"]
+        if n in limits["allowed_days"]:
+            continue
+        for item in day["activities"]:
+            name = _name(_plain(item["place"]))
+            if item.get("kind") or len(name) < 3:
+                continue
+            visit = re.compile(
+                r"(?:前往|去|游览|参观|改为|改成|换成|移到|安排)"
+                + re.escape(name)
+                + r"(?:$|[、和与]|游览|散步|慢游|参观|打卡)"
+            )
+            for clause in clauses:
+                if re.search(
+                    "别|不|取消|去掉|删|保留|如果|假如|原来|原先|原定|原计划|经过", clause
+                ):
+                    continue
+                if visit.search(_name(clause)):
+                    conflicts.append(f"第{n}天的{item['place']}")
+                    break
+    if conflicts:
+        raise ValueError(
+            "指定景点已安排在不可修改的日期（"
+            + "、".join(conflicts[:4])
+            + "）。行程不重复安排景点，请更换目标或将相应日期也纳入修改范围并解除保护。"
+        )
+
+
 def pinned_places(days, instruction):
     """Match explicit requests to keep a named stop against the actual old plan."""
     request = _name(_plain(instruction))

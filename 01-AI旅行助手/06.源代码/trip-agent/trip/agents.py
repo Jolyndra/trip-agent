@@ -5,7 +5,7 @@ from time import monotonic
 
 import facts
 
-from . import constraints, domain, tools, venues
+from . import constraints, domain, fares, tools, venues
 from .gateway import BadAnswer, GatewayError
 from .memory import Conflict, Unavailable
 from .workflow import build_workflow
@@ -18,6 +18,7 @@ NAMES = {
     "food": "美食",
     "hotel": "住宿",
     "transport": "交通",
+    "fares": "城际票价",
     "weather": "天气分析",
     "planner": "行程规划",
     "rules": "规则校验",
@@ -26,7 +27,7 @@ NAMES = {
 }
 SPECIALISTS = {
     "sights": "按天推荐相邻景点、建议停留时长、按 weather_guide 提供具体室内备选地点和全员费用。",
-    "food": "按行程区域推荐餐食、餐馆或街区，恶劣天气优先室内餐厅并减少露天排队，考虑饮食禁忌和全员费用。",
+    "food": "按用餐时段推荐适合的本地菜系与片区，恶劣天气优先室内用餐，考虑饮食禁忌和全员费用。确定景点后系统将核对附近具体商户。",
     "hotel": "逐晚建议适合人数的房间数、住宿区域、酒店类型和全员每晚费用。雨雪天优先便于换乘、少走露天路段的区域。房源待核实。",
     "transport": "建议往返方式、全员费用、时长和市内衔接。结合天气减少受影响的步行、骑行与水上路段，考虑同城、抵离时间和用户步行能力。",
 }
@@ -41,6 +42,8 @@ PLAN = """以请求、日期限制、已知闭馆清单和天气为准，专业�
 费用为全员人民币整数。交通、餐饮、住宿、活动分开计价，合计不得超预算。去返程各计单程，往返报价须拆分，
 不能在两段中各填往返总价。transport_cost 仅为当日市内车费，绝对不能重复计入 travel_legs 的机票或车票。
 budget_guide 是全员各项建议额度，优先满足用户要求，可在项目间调配，不能当作报价。修改日合计上限见 available_for_allowed_days。
+有 fares 时按对应去程或返程的 total 填全员单程费用。reference 仅为票价参考，不能据此指定班次。不要捏造车次、店名、菜单或酒店库存。
+活动与餐饮间至少预留15分钟，异地接驳另留时间。餐饮写就餐片区与菜系，酒店写清区域。出发前、返程途中、酒店含早要在 place 明示。
 核对所有明细之和后输出。摘要只写路线与调整内容，不写金额。
 首日去程、末日返程各一段，from、to 用输入城市原文，同城及中间日 travel_legs=[]。返程日 lodging=null，其他日有住宿。
 抵离、接驳时间写在 transport_plan，给候机、离站及取行李留出时间。不能在航班起飞前一小时安排机场就餐。
@@ -64,6 +67,7 @@ REVISE = """
 keep_lodging 为真时原样复制住宿。pinned_places 中的地点保留在主活动。上午指开始时间早于12:00，允许跨中午。
 只要求改时间时沿用原地点，若时间不足可缩短游览时长、调整餐时或按要求减少活动。给所有接驳留出合理余量。"""
 AUDIT = """独立审查用户明确要求、实际游览与交通可行性、天气备选。只看可修改的日期，不要求调整锁定日。
+fare 的 reference 仅为预算参考，未选定车次。高德商家为推荐，营业时间和房型未实时核验。优先用 transfers 判断已有步行衔接。
 程序已核对餐时、活动重叠、预算和日期。上午指开始时间早于12:00，不要求结束于中午前。
 gaps 是上一项结束到下一项开始的可用分钟数，transfer_intervals 是交通描述中各时刻的间隔分钟数。
 禁止心算间隔，以程序结果为准。若没有已知接驳下限，或可用间隔足够，按估算可行处理，提醒复查，ok=true。
@@ -140,7 +144,8 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
 可选工具只查询必要的公开地名或类别，同批最多两次。地点与营业信息需复核。
 只写与本专业有关的建议，不给全程总价。每个旅行日约40字，只输出 {"advice":"..."}。"""
         )
-        schemas = city.schemas(role)
+        # Merchant searches need the actual stops, dates and meal times in the completed draft.
+        schemas = [] if role in ("food", "hotel") else city.schemas(role)
         try:
             result = self.ask(
                 role, task, state, schemas, lambda name, args: city.call(role, name, args)
@@ -159,6 +164,7 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
         self.city = tools.CityTools(
             trip["destination"], self.report, enabled=self.model.model != "demo"
         )
+        self.fares = fares.FareBook(self, state)
         self.catalog = facts.context(
             trip["destination"],
             None if revise else trip["duration"],
@@ -242,6 +248,7 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
             calls=self.model.calls,
             elapsed_s=round(monotonic() - self.started, 3),
             amap_usage=dict(self.city.counts),
+            fare_usage=dict(self.fares.stats),
             sparse_policy=self.catalog["policy"],
             evidence=facts.evidence(
                 result["days"],
@@ -270,13 +277,14 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
             state["revision"] = domain.scope(data, trip)
             state["previous_total"] = domain.total(state["current_days"])
             limits = state["revision"]
+            constraints.check_locked_visits(state["current_days"], limits)
             limits["pinned_places"] = constraints.pinned_places(
                 state["current_days"], limits["instruction"]
             )
             state["timing_only"] = constraints.time_revision(state) and self.model.model != "demo"
         try:
             return WORKFLOW.invoke(
-                state, context=self, config={"max_concurrency": 4, "recursion_limit": 20}
+                state, context=self, config={"max_concurrency": 4, "recursion_limit": 26}
             )["result"]
         except BadAnswer as exc:
             raise GatewayError("模型输出异常，请重试：" + str(exc)) from None

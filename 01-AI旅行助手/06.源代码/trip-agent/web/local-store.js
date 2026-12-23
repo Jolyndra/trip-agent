@@ -48,6 +48,8 @@ function editActivity(i) {
   trip.trace = [];
   delete trip.checks;
   delete trip.evidence;
+  delete day.transfers;
+  delete trip.route_cache?.[day.day];
   delete trip.summary;
   delete trip.usage;
   delete trip.elapsed_s;
