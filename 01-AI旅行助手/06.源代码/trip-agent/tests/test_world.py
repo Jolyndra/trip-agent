@@ -34,6 +34,69 @@ class WorldProviderTests(unittest.TestCase):
         self.assertAlmostEqual(result["lat"], 29.6654)
         self.assertAlmostEqual(result["lon"], 115.9475)
 
+    def test_malformed_coordinates_and_international_city_names(self):
+        features = [
+            None,
+            {
+                "properties": {"osm_key": "place", "osm_value": "city"},
+                "geometry": {"coordinates": [0, float("nan")]},
+            },
+        ]
+        with patch.object(world, "_get_json", return_value={"features": features}):
+            self.assertIsNone(world.geocode("Tokyo"))
+        self.assertNotEqual(world._fold("서울"), world._fold("부산"))
+
+    def test_photon_fallback_and_map_keep_verified_ids_and_coordinates(self):
+        from trip import maps
+
+        geo = dict(name="Tokyo", country="Japan", lat=35.68, lon=139.76, country_code="JP")
+        tags = dict(
+            osm_key="tourism",
+            osm_value="museum",
+            osm_id=456,
+            osm_type="W",
+            countrycode="JP",
+            name="City Museum",
+        )
+        row = dict(geometry=dict(coordinates=[139.76, 35.68]), properties=tags)
+        rows = [
+            row,
+            dict(row, properties=dict(tags, osm_id=777, countrycode="DE")),
+            dict(
+                row,
+                properties=dict(tags, osm_id=123, name="Remote Museum"),
+                geometry=dict(coordinates=[0, 0]),
+            ),
+        ]
+        with (
+            patch.object(world, "geocode", return_value=geo),
+            patch.object(world, "_fetch_osm", return_value=[]),
+            patch.object(world, "_get_json", return_value={"features": rows}) as request,
+            patch.object(world, "_dbpedia_lookup", return_value=None),
+        ):
+            catalog = facts.context("东京", 1)
+            request.assert_called_once()
+            self.assertIn("photon.komoot.io/reverse", request.call_args.args[0])
+        self.assertEqual([p["id"] for p in catalog["places"]], ["osm:way/456"])
+        self.assertEqual(world.cached_geo("东京"), geo)
+        item = {"place": "City Museum", "place_id": "osm:way/456", "coordinates": [0, 0]}
+        with (
+            patch.object(world, "_get_json", side_effect=AssertionError),
+            patch("trip.tools.amap_get", side_effect=AssertionError),
+        ):
+            route = maps.route(dict(destination="东京", activities=[item], demo=True))
+            self.assertEqual(route["system"], "WGS84")
+            self.assertEqual(route["points"][0]["lat"], 35.68)
+            self.assertEqual(route["source"], "OpenStreetMap")
+            with self.assertRaisesRegex(ValueError, "地点已变化"):
+                maps.route(
+                    dict(
+                        destination="东京",
+                        activities=[dict(item, place_id="osm:way/88")],
+                        demo=True,
+                    )
+                )
+
     def test_geocode_maps_chinese_exonyms_before_querying(self):
         features = [
             {"properties": {"osm_key": "place", "osm_value": "city", "type": "city", "name": "Tokyo",

@@ -2,14 +2,12 @@
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const money = value => '¥' + Math.round(Number(value) || 0).toLocaleString('zh-CN');
-const copy = value => JSON.parse(JSON.stringify(value));
 const KEY = 'trip-agent-v1';
-const TODAY = new Date().toLocaleDateString('sv-SE', {timeZone: 'Asia/Shanghai'});
 const BUDGET_COLORS = {activities:'#e57a5d', meals:'#e9b44c', lodging:'#31837f', transport:'#3c76a5'};
 const BUDGET_LABELS = {activities:'景点体验', meals:'餐饮', lodging:'住宿', transport:'交通'};
 const WEATHER_NAMES = code => code == null ? '天气未知' : code === 0 ? '晴' : code <= 3 ? '多云' : code <= 48 ? '雾' : code <= 67 ? '雨' : code <= 77 ? '雪' : code <= 82 ? '阵雨' : code <= 86 ? '阵雪' : code <= 99 ? '雷雨' : '天气未知';
 const WEATHER_ICONS = code => code == null ? '◌' : code === 0 ? '☀️' : code <= 3 ? '⛅' : code <= 48 ? '🌫️' : code <= 67 ? '🌧️' : code <= 77 ? '❄️' : code <= 82 ? '🌦️' : code <= 86 ? '🌨️' : '⛈️';
-const state = {health:false, model:'', parsed:null, trip:null, dayIndex:0, demo:false, demoReason:'', loading:false, sample:null, samplePromise:null};
+const state = {health:false, model:'', provider:'模型服务', parsed:null, trip:null, dayIndex:0, demo:false, demoReason:'', loading:false};
 let progressTimer = null;
 let loadingStarted = 0;
 
@@ -28,139 +26,7 @@ function dateRange(trip) {
   return `${trip.start_date} 至 ${trip.end_date} · ${trip.duration} 天`;
 }
 
-/* ------------------------------------------------------------------ parsing */
-const KNOWN_CITIES = ['成都','高密','上海','北京','杭州','西安','重庆','广州','深圳','南京','苏州','厦门','三亚','大理','丽江','青岛','长沙','武汉','香港','澳门','东京','大阪','京都','首尔','曼谷','新加坡','巴黎','伦敦','纽约','悉尼','冰岛','西藏','新疆','云南','海南'];
-const PREFERENCE_RULES = [
-  [/美食|好吃|小吃|吃货|吃吃喝喝/, '美食'],
-  [/自然风光|风景|山水|海边|海岛|雪山|湖/, '自然风光'],
-  [/博物馆|展览|历史|文化/, '博物馆'],
-  [/citywalk|city walk|城市漫步|逛街|压马路/i, 'Citywalk'],
-  [/亲子|带娃|孩子|小朋友/, '亲子'],
-  [/慢节奏|悠闲|放松|不赶|慢游|发呆/, '慢节奏'],
-  [/购物|买买买|商场/, '购物'],
-  [/摄影|拍照|出片/, '摄影'],
-  [/咖啡/, '咖啡']
-];
-function cnNumber(text) {
-  if (/^\d+$/.test(text)) return Number(text);
-  const digits = {零:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
-  if (text === '十') return 10;
-  if (text.includes('十')) {
-    const [left, right] = text.split('十');
-    return (left ? digits[left] || 0 : 1) * 10 + (right ? digits[right] || 0 : 0);
-  }
-  let value = 0;
-  for (const ch of text) value = value * 10 + (digits[ch] ?? 0);
-  return value || 0;
-}
-function parseWish(rawText) {
-  const text = String(rawText || '').trim();
-  if (!text) return {error: '先告诉我你的旅行愿望吧，比如“从上海去成都玩3天，2个人，预算5000”。'};
-  const working = text.replace(/\d{1,2}\s*月\s*\d{1,2}\s*[日号]/g, ' ').replace(/\d{4}-\d{2}-\d{2}/g, ' ');
-  let origin = '';
-  let originDefault = false;
-  let destination = '';
-  let destinationDefault = false;
-  const fromMatch = text.match(/从\s*([\u4e00-\u9fa5]{2,8}?)\s*(?:出发|去|到|飞|坐|乘|前往|动身)/);
-  if (fromMatch) origin = fromMatch[1];
-  if (!origin) {
-    const imMatch = text.match(/(?:我在|人在|坐标|目前在)\s*([\u4e00-\u9fa5]{2,6})/);
-    if (imMatch) origin = imMatch[1];
-  }
-  const cityHits = [];
-  for (const city of KNOWN_CITIES) {
-    let index = text.indexOf(city);
-    while (index >= 0) { cityHits.push({city, index}); index = text.indexOf(city, index + 1); }
-  }
-  cityHits.sort((a, b) => a.index - b.index);
-  if (origin) {
-    origin = KNOWN_CITIES.find(city => origin.includes(city)) || origin;
-  }
-  const otherHits = cityHits.filter(hit => hit.city !== origin);
-  if (otherHits.length) destination = otherHits[0].city;
-  if (!destination && origin && cityHits.filter(hit => hit.city === origin).length > 1) destination = origin;
-  if (!destination) {
-    const toMatch = text.match(/(?:想去|想去的地方是|目的地|去|到|前往|飞往|飞)\s*([\u4e00-\u9fa5]{2,10}?)(?=玩|旅游|旅行|逛|待|呆|住|自由行|，|,|。|！|!|\s|$)/);
-    if (toMatch && !/^(哪|哪里|哪儿|什么地方)$/.test(toMatch[1])) destination = toMatch[1];
-  }
-  if (!destination) return {error: '没听出你想去哪里。可以试试：“我想从上海去成都玩3天，2个人，预算5000”。'};
-  if (!origin) {
-    originDefault = true;
-    origin = destination === '上海' ? '北京' : '上海';
-  }
-  let days = 0;
-  const dayMatch = working.match(/(\d+|[零一二两三四五六七八九十]+)\s*(?:天|日|晚)/);
-  if (dayMatch) days = cnNumber(dayMatch[1]);
-  if (!days && /周末/.test(text)) days = 2;
-  if (!days && /一周|一个星期/.test(text)) days = 7;
-  if (!days) days = 3;
-  let dayNote = '';
-  if (days > 10) { days = 10; dayNote = '演示原型目前最多规划 10 天，已按 10 天处理。'; }
-  if (days < 1) days = 1;
-  let party = 0;
-  const partyMatch = working.match(/(\d+|[零一二两三四五六七八九十]+)\s*个?\s*人/);
-  if (partyMatch) party = cnNumber(partyMatch[1]);
-  if (!party) party = 2;
-  if (party < 1) party = 1;
-  if (party > 12) party = 12;
-  let budget = 5000;
-  let budgetAssumed = true;
-  const unit = {'万':10000,'w':10000,'W':10000,'千':1000,'k':1000,'K':1000};
-  const budgetKeyword = text.match(/(?:总预算|预算|总花费|花费|费用)\D{0,8}?(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?/);
-  const budgetBefore = text.match(/(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?\s*(?:元|块)?\s*(?:的)?\s*(?:总)?(?:预算|花费|费用)/);
-  const budgetUnit = text.match(/(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?\s*(?:元|块)(?:钱)?/);
-  let rawBudget = 0;
-  if (budgetKeyword) { rawBudget = parseFloat(budgetKeyword[1]) * (unit[budgetKeyword[2]] || 1); budgetAssumed = false; }
-  else if (budgetBefore) { rawBudget = parseFloat(budgetBefore[1]) * (unit[budgetBefore[2]] || 1); budgetAssumed = false; }
-  else if (budgetUnit) { rawBudget = parseFloat(budgetUnit[1]) * (unit[budgetUnit[2]] || 1); budgetAssumed = false; }
-  if (rawBudget) {
-    if (/人均/.test(text)) rawBudget *= party;
-    budget = Math.round(rawBudget);
-  }
-  if (budget < 100) budget = 100;
-  if (budget > 100000) budget = 100000;
-  const preferences = [...new Set(PREFERENCE_RULES.filter(([pattern]) => pattern.test(text)).map(([, label]) => label))].join('、') || '随心探索';
-  const dateMatch = text.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/);
-  let start = addDays(TODAY, 7);
-  let dateAssumed = true;
-  if (dateMatch) {
-    const nowYear = Number(TODAY.slice(0, 4));
-    let year = dateMatch[1] ? Number(dateMatch[1]) : nowYear;
-    let candidate = `${year}-${String(Number(dateMatch[2])).padStart(2, '0')}-${String(Number(dateMatch[3])).padStart(2, '0')}`;
-    if (!dateMatch[1] && candidate < TODAY) candidate = `${year + 1}-${candidate.slice(5)}`;
-    if (candidate >= TODAY && candidate <= addDays(TODAY, 365)) { start = candidate; dateAssumed = false; }
-  }
-  const end = addDays(start, days - 1);
-  const assumptions = [];
-  if (originDefault) assumptions.push(`没说出发地，先按 ${origin} 出发`);
-  if (dateAssumed) assumptions.push(`没说具体日期，先按 ${dateLabel(start)} 出发`);
-  if (budgetAssumed) assumptions.push(`没说预算，先按 ${money(budget)} 算`);
-  if (dayNote) assumptions.push(dayNote);
-  return {raw:text, origin, destination, days, partySize:party, budget, preferences,
-    custom_requirements:text.slice(0, 300), start_date:start, end_date:end, assumptions,
-    originDefault, dateAssumed, budgetAssumed};
-}
-
 /* ------------------------------------------------------------------ generic helpers */
-function apiHeaders() {
-  let id = '';
-  try { id = localStorage.getItem('trip-agent-client-v1') || ''; } catch {}
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
-    id = ((crypto.randomUUID && crypto.randomUUID()) || `demo-${Date.now()}-${Math.random().toString(36).slice(2)}`).slice(0, 64);
-    try { localStorage.setItem('trip-agent-client-v1', id); } catch {}
-  }
-  return {'Content-Type':'application/json', 'X-Trip-Client':id};
-}
-async function apiPost(path, body) {
-  let response;
-  try {
-    response = await fetch(path, {method:'POST', headers:apiHeaders(), body:JSON.stringify(body), signal:AbortSignal.timeout ? AbortSignal.timeout(120000) : undefined});
-  } catch { throw new Error('连接行程服务失败，请确认服务已启动'); }
-  let result;
-  try { result = await response.json(); } catch { throw new Error('服务返回的数据无法读取'); }
-  if (!response.ok) { const error = new Error(result.error || '请求失败，请稍后重试'); error.details = result; throw error; }
-  return result;
-}
 function toast(text) {
   const node = $('toast');
   node.textContent = text;
@@ -175,6 +41,9 @@ function download(name, content, type) {
 }
 function setLoading(isLoading) {
   state.loading = isLoading;
+  $('use-profile').disabled = isLoading;
+  $('wish').readOnly = isLoading;
+  $('examples').querySelectorAll('button').forEach(button => { button.disabled = isLoading; });
   document.body.classList.toggle('is-loading', isLoading);
   const button = $('submit-wish');
   button.disabled = isLoading;
@@ -183,32 +52,30 @@ function setLoading(isLoading) {
 function startProgress() {
   $('progress').hidden = false;
   loadingStarted = Date.now();
-  const titles = ['正在听懂你的旅行愿望…','正在把你的需求变成逐日行程…','正在核对时间、交通和预算…','快要好了，正在排版可视化…'];
-  let tick = 0;
+  $('sample-only').disabled = true;
   clearInterval(progressTimer);
-  $('progress-title').textContent = titles[0];
+  $('progress-title').textContent = '准备行程…';
   $('progress-time').textContent = '用时 0s';
   progressTimer = setInterval(() => {
     const seconds = Math.floor((Date.now() - loadingStarted) / 1000);
     $('progress-time').textContent = `用时 ${seconds}s`;
-    const next = Math.min(3, Math.floor(seconds / 2));
-    $('progress-title').textContent = titles[next];
-    if (tick++ === 35) clearInterval(progressTimer);
   }, 1000);
 }
-function stopProgress() { clearInterval(progressTimer); $('progress').hidden = true; }
+function stopProgress() { $('sample-only').disabled = false; clearInterval(progressTimer); $('progress').hidden = true; }
 
 /* ------------------------------------------------------------------ health / sample */
 function paintHealth() {
+  $('profile-option').hidden = !state.health || !activeTripProfile();
+  if ($('profile-option').hidden) $('use-profile').checked = false;
   const pill = $('ai-status');
   pill.classList.remove('ai-checking','ai-ready','ai-offline');
   if (state.health) {
     pill.classList.add('ai-ready');
-    pill.title = '已配置 DeepSeek 密钥，将由真实大模型生成';
-    pill.innerHTML = '<i aria-hidden="true"></i><span>DeepSeek 已配置</span>';
+    pill.title = '已配置 ' + state.provider + ' 密钥，在线生成会产生费用';
+    pill.innerHTML = '<i aria-hidden="true"></i><span>' + esc(state.model) + ' · 已配置</span>';
   } else {
     pill.classList.add('ai-offline');
-    pill.title = '未检测到可用密钥；将展示本地演示样例（配置 TRIP_AGENT_KEY_FILE 后可接入真实模型）';
+    pill.title = '未检测到 ' + state.provider + ' 密钥，将展示本地演示样例';
     pill.innerHTML = '<i aria-hidden="true"></i><span>演示样例模式</span>';
   }
 }
@@ -216,18 +83,10 @@ async function loadHealth() {
   try {
     const response = await fetch('/api/health', {cache:'no-store'});
     const data = await response.json();
-    state.health = !!data.ready; state.model = data.model || '';
+    state.health = !!data.ready; state.model = data.model || ''; state.provider = data.provider || '模型服务';
   } catch { state.health = false; }
   paintHealth();
 }
-function loadSample() {
-  if (state.sample) return Promise.resolve(state.sample);
-  if (!state.samplePromise) {
-    state.samplePromise = fetch('/demo-sample.json', {cache:'force-cache'}).then(r => r.ok ? r.json() : null).then(s => { state.sample = s; return s; }).catch(() => null);
-  }
-  return state.samplePromise;
-}
-
 /* ------------------------------------------------------------------ cost helpers */
 function dayTotal(day) {
   return (Number(day.transport_cost) || 0)
@@ -247,6 +106,7 @@ function costCategories(trip) {
   return result;
 }
 function totalCost(trip) { return Object.values(costCategories(trip)).reduce((a,b) => a + b, 0); }
+/* ------------------------------------------------------------------ result rendering */
 function budgetDonutHtml(trip) {
   const cats = costCategories(trip);
   const total = Math.max(1, Object.values(cats).reduce((a,b) => a + b, 0));
@@ -272,8 +132,8 @@ function checksHtml(trip) {
 function weatherHtml(trip) {
   const days = trip.weather && trip.weather.days ? trip.weather.days : {};
   const keys = Object.keys(days).sort();
-  if (!keys.length) return `<p class="weather-note">${esc(trip.weather_error || '暂无天气预报：目的地未找到，或日期超出未来 16 天。')}</p>`;
-  return `<ul class="weather-list">${keys.map(key => { const w = days[key]; return `<li><span class="w-icon">${WEATHER_ICONS(w.code)}</span><span class="w-date">${dateLabel(key)}</span><span class="w-temp">${esc(w.low)}–${esc(w.high)}°C</span><span>${WEATHER_NAMES(w.code)}</span><span class="w-rain">降水 ${esc(w.rain ?? '—')}%</span></li>`; }).join('')}</ul><p class="weather-note">Open-Meteo 预报 · 出行前请复查</p>`;
+  if (!keys.length) return `<p class="weather-note">${esc(trip.weather_error || '暂无天气预报：目的地未找到、服务不可用或日期超出未来 16 天。')}</p>`;
+  return `<ul class="weather-list">${keys.map(key => { const w = days[key]; return `<li><span class="w-icon">${WEATHER_ICONS(w.code)}</span><span class="w-date">${dateLabel(key)}</span><span class="w-temp">${esc(w.low ?? "—")}–${esc(w.high ?? "—")}°C</span><span>${esc(trip.weather_guide?.[key]?.label || WEATHER_NAMES(w.code))}</span><span class="w-rain">降水 ${esc(w.rain ?? '—')}%</span></li>`; }).join('')}</ul><p class="weather-note">Open-Meteo 预报 · 出行前请复查</p>`;
 }
 function activityRows(day, destination) {
   return (day.activities || []).map(item => {
@@ -290,9 +150,9 @@ function activityRows(day, destination) {
   }).join('');
 }
 function essentialsHtml(day) {
-  const meals = (day.meals || []).map(meal => `<li><b>${esc(meal.meal_type)} ${esc(meal.time)}</b> · ${esc(meal.place)} <span class="sub">${money(meal.cost)}</span></li>`).join('') || '<li>当天未安排餐饮</li>';
-  const lodging = day.lodging ? `<p><b>${esc(day.lodging.name)}</b></p><p class="sub">${esc(day.lodging.area)} · ${esc(day.lodging.description || '')} · ${money(day.lodging.cost)}</p>` : '<p>返程日，无过夜住宿。</p>';
-  const legs = (day.travel_legs || []).map(leg => `<li><b>${esc(leg.phase)} · ${esc(leg.mode)}</b><br>${esc(leg.from)} → ${esc(leg.to)} <span class="sub">${money(leg.cost)} · 约 ${esc(leg.duration_minutes)} 分钟</span></li>`).join('');
+  const meals = (day.meals || []).map(meal => `<li><b>${esc(meal.meal_type)} ${esc(meal.time)}</b> · ${esc(meal.place)} <span class="sub">${money(meal.cost)}</span><br><span class="sub">${esc(meal.description)}</span>${TripFacts.poi(meal)}</li>`).join('') || '<li>当天未安排餐饮</li>';
+  const lodging = day.lodging ? `<p><b>${esc(day.lodging.name)}</b></p><p class="sub">${esc(day.lodging.area)} · ${esc(day.lodging.description || '')} · ${money(day.lodging.cost)}</p>${TripFacts.poi(day.lodging)}` : '<p>返程日，无过夜住宿。</p>';
+  const legs = (day.travel_legs || []).map(leg => `<li><b>${esc(leg.phase)} · ${esc(leg.mode)}</b><br>${esc(leg.from)} → ${esc(leg.to)} <span class="sub">${money(leg.cost)} · 约 ${esc(leg.duration_minutes)} 分钟</span>${TripFacts.fare(leg)}</li>`).join('');
   return `<div class="essentials">
     <div class="essential"><h5>🍜 餐饮</h5><ul>${meals}</ul></div>
     <div class="essential"><h5>🏨 住宿</h5>${lodging}</div>
@@ -310,9 +170,12 @@ function renderDay() {
       <span class="day-cost">当天约<b>${money(total)}</b></span>
     </div>
     <div class="timeline">${activityRows(day, trip.destination)}</div>
+    ${day.weather_backup ? `<p class="trip-note">天气备选 · ${esc(day.weather_backup)}</p>` : ''}
     ${essentialsHtml(day)}
+    ${TripFacts.walks(day)}
   `;
   TripFacts.mount($('day-content'), trip, day, apiPost);
+  TripMap.mount($('day-content').querySelector('.timeline'), trip, day);
   document.querySelectorAll('.day-tab').forEach((tab, idx) => tab.classList.toggle('active', idx === state.dayIndex));
 }
 function renderParsed(parsed) {
@@ -324,14 +187,13 @@ function renderResult(trip, parsed) {
   state.trip = trip; state.dayIndex = 0;
   const total = totalCost(trip);
   const remaining = Number(trip.budget) - total;
-  const cats = costCategories(trip);
   const perPerson = Math.round(total / Math.max(1, trip.party_size));
   const dateText = `${dateLabel(trip.start_date)} → ${dateLabel(trip.end_date)}`;
   const prefText = trip.preferences && trip.preferences !== '随心探索' ? trip.preferences : '';
   const dayTabs = trip.days.map((d, i) => `<button type="button" class="day-tab${i === 0 ? ' active' : ''}" data-day="${i}"><small>DAY ${d.day}</small><strong>${esc(d.title || `${d.day}`)}</strong></button>`).join('');
   const notice = state.demo
-    ? `<div class="notice demo"><span>◌</span><div><strong>当前展示的是演示样例</strong> · ${esc(state.demoReason || '还未连接大模型；配置 DeepSeek 密钥后，同一句话会由真实模型生成。')}</div></div>`
-    : `<div class="notice live"><span>✓</span><div><strong>真实模型生成</strong> · DeepSeek 返回的结构化行程已通过服务端校验，可进入完整工作台继续修改。</div></div>`;
+    ? `<div class="notice demo"><span>◌</span><div><strong>当前展示的是演示样例</strong> · ${esc(state.demoReason || '配置 ' + state.provider + ' 密钥后可在线生成行程。')}</div></div>`
+    : `<div class="notice live"><span>✓</span><div><strong>真实模型生成</strong> · ${esc(trip.model)} · ${trip.calls} 次模型调用 · ${Number(trip.elapsed_s).toFixed(1)} 秒。可进入完整工作台继续修改。</div></div>`;
   $('result').innerHTML = `<article class="trip-result">
     <header class="result-head">
       <div>
@@ -339,7 +201,7 @@ function renderResult(trip, parsed) {
         <h2>${esc(trip.origin)} <span class="arrow">→</span> ${esc(trip.destination)}</h2>
         <div class="result-meta"><span>${esc(dateText)}</span><span class="meta-dot"></span><span>${esc(trip.party_size)} 人</span>${prefText ? `<span class="meta-dot"></span><span>${esc(prefText)}</span>` : ''}</div>
       </div>
-      <span class="source-badge ${state.demo ? 'demo' : 'live'}"><i></i>${state.demo ? '演示样例 · 未调用大模型' : 'DeepSeek 生成 · 事实另核验'}</span>
+      <span class="source-badge ${state.demo ? 'demo' : 'live'}"><i></i>${state.demo ? '演示样例 · 未调用大模型' : esc(trip.model) + ' 在线生成'}</span>
     </header>
     ${notice}
     <p class="summary-line">${esc(trip.summary || '')}</p>
@@ -347,14 +209,14 @@ function renderResult(trip, parsed) {
     <div class="stat-grid">
       <div class="stat-card accent"><small>全程总预算</small><strong>${money(trip.budget)}</strong></div>
       <div class="stat-card"><small>预计花费（全员）</small><strong>${money(total)}</strong></div>
-      <div class="stat-card"><small>预算结余</small><strong style="color:${remaining < 0 ? '#cf4634' : '#147c68'}">${money(remaining)}</strong></div>
+      <div class="stat-card"><small>${remaining < 0 ? '超出预算' : '预算结余'}</small><strong style="color:${remaining < 0 ? '#cf4634' : '#147c68'}">${money(Math.abs(remaining))}</strong></div>
       <div class="stat-card"><small>人均预计</small><strong>${money(perPerson)}</strong></div>
     </div>
     <div class="result-grid">
       <section class="itinerary-panel card">
         <div class="day-tabs" role="tablist" aria-label="按天查看行程">${dayTabs}</div>
         <div id="day-content"></div>
-        <p class="trip-footnote">行程为规划参考；部分票价有官方依据，详见来源面板。班次、房源及临时营业情况待核实，地图搜索用于进一步核对。</p>
+        <p class="trip-footnote">部分票价有官方依据，详见来源面板。班次、房源及临时营业情况待核实，可点击地图搜索地点。</p>
       </section>
       <aside class="side-panel">
         <section class="card"><h3><span class="mini-ico">¥</span>钱花在哪里</h3>${budgetDonutHtml(trip)}</section>
@@ -372,17 +234,22 @@ function renderResult(trip, parsed) {
   renderDay();
   document.querySelectorAll('.day-tab').forEach(tab => tab.addEventListener('click', () => { state.dayIndex = Number(tab.dataset.day); renderDay(); }));
   $('result').querySelectorAll('[data-action]').forEach(button => button.addEventListener('click', () => handleAction(button.dataset.action)));
-  loadWeather(trip);
+  if (trip.weather) $('weather-box').innerHTML = weatherHtml(trip);
+  else loadWeather(trip);
 }
 async function loadWeather(trip) {
   const box = $('weather-box');
   if (!box) return;
   try {
     const data = await apiPost('/api/weather/forecast', {destination:trip.destination, start_date:trip.start_date, end_date:trip.end_date});
+    if (state.trip !== trip) return;
     trip.weather = data;
+    trip.weather_guide = data.guidance;
+    trip.weather_checked_at = Date.now();
     const still = $('weather-box');
     if (still) still.innerHTML = data.status === 'location_not_found' ? '<p class="weather-note">未找到目的地天气位置，请核对城市名称。</p>' : weatherHtml(trip);
   } catch {
+    if (state.trip !== trip) return;
     trip.weather_error = '天气暂时无法读取（可能网络或服务繁忙），不影响行程展示。';
     const still = $('weather-box');
     if (still) still.innerHTML = '<p class="weather-note">天气暂时无法读取，不影响行程展示。</p>';
@@ -398,6 +265,7 @@ function tripMarkdown(trip) {
     if (day.meals && day.meals.length) { lines.push('', '餐饮：'); for (const m of day.meals) lines.push(`- ${m.time} ${m.meal_type} · ${m.place}：${m.description}（${money(m.cost)}）`); }
     if (day.lodging) lines.push('', `住宿：${day.lodging.name}（${day.lodging.area}）· ${money(day.lodging.cost)}`);
     lines.push('', `市内交通：${day.transport_plan}（${money(day.transport_cost)}）`);
+    if (day.weather_backup) lines.push(`- 天气备选 · ${day.weather_backup}`);
     for (const leg of day.travel_legs || []) lines.push(`- ${leg.phase}：${leg.from} → ${leg.to} · ${leg.mode}（${money(leg.cost)}，约 ${leg.duration_minutes} 分钟）`);
   }
   return lines.join('\n') + TripFacts.markdown(trip);
@@ -415,7 +283,7 @@ function handleAction(action) {
   const trip = state.trip;
   if (!trip) return;
   if (action === 'markdown') return download(`${trip.destination}-一句话行程.md`, tripMarkdown(trip), 'text/markdown');
-  if (action === 'json') return download(`${trip.destination}-一句话行程.json`, JSON.stringify({...trip, previous:undefined}, null, 2), 'application/json');
+  if (action === 'json') return download(`${trip.destination}-一句话行程.json`, JSON.stringify({...trip, previous:undefined, trace:undefined, checks:undefined}, null, 2), 'application/json');
   if (action === 'copy') {
     const text = tripMarkdown(trip);
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast('行程文案已复制，可以直接发给同行的人')).catch(() => toast('复制失败，请使用 Markdown 下载'));
@@ -439,22 +307,27 @@ function handleAction(action) {
 function showError(message) {
   $('workspace').hidden = false;
   $('error-banner').hidden = false;
+  $('error-banner').scrollIntoView({block:'center'});
   $('error-banner').innerHTML = `<strong>还差一点点</strong>${esc(message)}`;
-  $('error-banner').scrollIntoView({behavior:'smooth', block:'center'});
 }
 function clearError() { $('error-banner').hidden = true; $('error-banner').textContent = ''; }
 function validateParsed(parsed) {
   if (!parsed || parsed.error) return parsed && parsed.error ? parsed.error : '没听懂这句话';
   return '';
 }
-async function runWish(rawText) {
+async function runWish(rawText, localOnly = false) {
   if (state.loading) return;
   clearError();
   const text = String(rawText || '').trim();
+  $('workspace').hidden = false;
   if (!text) return showError('先写一句旅行愿望吧，比如“从上海去成都玩3天，2个人，预算5000”。');
   const parsed = parseWish(text);
   const error = validateParsed(parsed);
-  if (error) { $('workspace').hidden = true; return showError(error); }
+  if (error) {
+    showError(error);
+    $('error-banner').scrollIntoView({block:'nearest'});
+    return;
+  }
   state.parsed = parsed;
   state.demoReason = '';
   $('result').innerHTML = '';
@@ -466,18 +339,32 @@ async function runWish(rawText) {
   $('workspace').scrollIntoView({behavior:'smooth', block:'start'});
   let trip;
   try {
-    const payload = {origin:parsed.origin, destination:parsed.destination, start_date:parsed.start_date, end_date:parsed.end_date, duration:parsed.days, party_size:parsed.partySize, budget:parsed.budget, preferences:parsed.preferences, custom_requirements:parsed.custom_requirements};
-    const result = await TripFacts.request(apiPost, state.health ? '/api/trips/generate' : '/api/trips/example', payload);
-    state.demo = !state.health;
-    state.demoReason = state.demo ? '未调用大模型；展示有来源的候选地点与预算示例，不查询房源或班次。' : '';
-    trip = {...payload, ...result, id:(crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), source:state.demo ? 'demo' : 'deepseek', previous:null, complete_plan:true, protected_days:[], keep_cost:false, conversation:[], data_note:result.data_note || '地点依据见来源面板；公布票价不代表余票，其余费用为估算。'};
+    if (!localOnly) await loadHealth();
+    state.demo = localOnly || !state.health;
+    const profile = !state.demo && $('use-profile').checked ? activeTripProfile() : null;
+    const request = {
+      origin:parsed.origin, destination:parsed.destination,
+      start_date:parsed.start_date, end_date:parsed.end_date, duration:parsed.days,
+      party_size:parsed.partySize, budget:parsed.budget, preferences:parsed.preferences,
+      custom_requirements:parsed.custom_requirements
+    };
+    const path = state.demo ? '/api/trips/example' : '/api/trips/generate';
+    const result = await TripFacts.request(apiPost, path, request, $('progress-title'), profile);
+    state.demoReason = state.demo ? '使用有来源的地点和预算示例，未调用模型，不读取或保存旅行记忆。' : '';
+    trip = {
+      ...request, ...runFields(result), id:crypto.randomUUID(), source:state.demo ? 'demo' : result.source || 'online',
+      days:result.days, complete_plan:true, previous:null, protected_days:[], keep_cost:false, conversation:[],
+      data_note:(result.data_note || '部分景点公布票价见来源面板。食宿交通按全员合计，交通报价见明细，实际房源与余票请另行核对。')
+                + (result.memory_warning || '')
+    };
     trip.estimated_total = totalCost(trip);
-  } catch (error) {
-    stopProgress(); setLoading(false);
-    return showError(error.message || '生成失败，请修改需求后重试；没有用虚构地点补齐行程。');
+  } catch (err) {
+    showError(err.message || '规划失败，请修改需求后重试。');
+    return;
+  } finally {
+    stopProgress();
+    setLoading(false);
   }
-  stopProgress();
-  setLoading(false);
   renderResult(trip, parsed);
   $('workspace').scrollIntoView({behavior:'smooth', block:'start'});
 }
@@ -485,17 +372,26 @@ async function runWish(rawText) {
 /* ------------------------------------------------------------------ wiring */
 async function init() {
   loadHealth();
-  loadSample();
   const textarea = $('wish');
   const counter = $('char-count');
   const updateCount = () => { counter.textContent = `${textarea.value.length} / 300`; };
   textarea.addEventListener('input', updateCount);
   textarea.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('wish-form').requestSubmit(); } });
   $('wish-form').addEventListener('submit', event => { event.preventDefault(); runWish(textarea.value); });
-  $('examples').querySelectorAll('[data-wish]').forEach(button => button.addEventListener('click', () => { textarea.value = button.dataset.wish; updateCount(); $('wish-form').requestSubmit(); }));
+  $('examples').querySelectorAll('[data-wish]').forEach(button => button.addEventListener('click', () => {
+    textarea.value = button.dataset.wish;
+    updateCount();
+    clearError();
+    textarea.focus();
+  }));
+  $('sample-only').addEventListener('click', () => {
+    if (!textarea.value.trim()) textarea.value = $('examples').querySelector('[data-wish]').dataset.wish;
+    updateCount();
+    runWish(textarea.value, true);
+  });
   const query = new URLSearchParams(location.search);
   const shared = query.get('wish');
-  if (shared) { textarea.value = shared.slice(0, 300); updateCount(); setTimeout(() => $('wish-form').requestSubmit(), 150); }
+  if (shared) { textarea.value = shared.slice(0, 300); updateCount(); textarea.focus(); }
   updateCount();
   // reflect health state once loaded; also allow clicking the status pill to retry health check
   $('ai-status').addEventListener('click', () => loadHealth());

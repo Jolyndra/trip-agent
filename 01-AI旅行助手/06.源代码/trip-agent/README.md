@@ -1,49 +1,126 @@
 # Trip Agent 源码
 
-本目录的 `web/` 是浏览器界面，`server.py` 同源提供页面和 DeepSeek 接口。旅行数据仍由浏览器 localStorage 保存；API 密钥仅从服务器外部的文件读取，不发送给浏览器。
+本目录为运行入口，要求 Python 3.10+。先按[部署说明](../../07.部署文件/部署说明.md)在仓库外的虚拟环境中安装 requirements.txt。Windows 执行 `.\start-local.ps1`，macOS / Linux 执行 `sh start-local.sh`。打开 [首页](http://127.0.0.1:8765/)。
 
-功能：出发城市、日期范围与人数输入、偏好多选标签、自定义要求、DeepSeek 生成景点/餐饮/住宿/交通完整行程、全程预算校验、按指定日期对话调整、Open-Meteo 每日天气、本地保存、每日路线地图、手动编辑、撤销、导出 Markdown/JSON。成都示例无需密钥即可查看与手动编辑；自然语言修改需要 DeepSeek Key，并通过服务端地点与预算检查。旧行程可继续查看，但没有证据时不会标为已核验。
+| 文件 | 职责 |
+| --- | --- |
+| server.py | 本机 HTTP、静态网页、同源检查、限流、JSON 和逐行进度 |
+| trip/workflow.py | LangGraph 状态、新建研究子图、修改分工、条件路由、复核与有界返工 |
+| trip/agents.py | 每次请求的 Supervisor、模型提示、工具调用、记忆读取和提交 |
+| trip/weather.py | 天气字段解析、逐日影响分析、露天活动识别和备选方案检查 |
+| trip/constraints.py | 单日时间调整、必留地点、分项预算建议、活动空档和偏好提醒 |
+| facts.py、catalog/places.json | 目的地覆盖、来源和别名、留白确认、全员票价与估算明细 |
+| web/facts-ui.js、facts-ui.css | 两个页面共享的来源展示、刷新、留白确认和 Markdown 导出 |
+| world.py | 无高德和人工候选时从 Photon、Overpass 和 DBpedia 获取全球地点、坐标与简介 |
+| trip/venues.py | 有日期范围的闭馆公告、可选的高德营业时间参考 |
+| trip/memory/ | MemoryManager 组织读取与提交，profile.py 提取和筛选偏好，store.py 管理 SQLite 事务 |
+| web/memory.js | 匿名画像、记忆开关、查看与编辑、修改确认与撤销 |
+| web/api.js | 两个网页共用的请求、逐行进度、匿名限流标识与协作统计 |
+| web/wish.js | 一句话入口的本地日期、预算、人数和城市解析 |
+| web/demo.html、demo.js、demo.css | 一句话输入、本地解析、示例、预算环图、分享及保存到工作台 |
+| trip/gateway.py | 读取 provider.env 与环境变量，隔离两家密钥，适配 DeepSeek 和 Modelflare 的模型与工具调用 |
+| trip/tools.py、trip/places.py | 高德限速、地点与营业时间解析、天气缓存、步行及 OSRM |
+| trip/itinerary.py | 按可改日期匹配餐厅、酒店，复核真实步行间隔和全程费用 |
+| trip/fares.py | 高铁与直飞查询、参考价、可用性与方向约束 |
+| trip/maps.py | 当天地图、坐标核对、高德静态底图和分段降级 |
+| trip/domain.py | 参数、时间、旅行费用、保护日期和局部合并 |
+| trip/demo.py、trip/chengdu.json | 内置上海至成都样例，使用本地规则 |
+| web/ | 复用原来的行程工作台、地图和本地存储，展示进度及审查结论 |
 
-本分支强化了服务端核对与修订预览：
+## 分支与模型服务
 
-- 时间校验覆盖活动–活动、活动–用餐、用餐–用餐重叠（每餐预留 60 分钟）和活动/用餐跨午夜；往返交通校验 `from`/`to` 必须指向出发地/目的地（允许“上海虹桥站”“成都东站”这类站名），去程只在首日、返程只在末日；全部费用估算为 0 会被拒绝。活动顺序、餐食数量和住宿/往返完整性继续校验。
-- `generate` 与 `revise` 返回 `checks.items`（`status` 为 `passed` / `warning` / `unverified`）；`price_verification` 为 `unverified`，说明余票、房源、班次和临时开放情况未核验；独立 `evidence` 展示部分景点公布票价、地点来源、核对时间与有效期。预算目标未达（70%–100%）或系统微调用餐时间（`meal_repair`）显示 `warning`。修订响应还包含实际变更日 `changed_days`、逐日变更字段 `changes`。
-- 预算按消费目标区间处理：目标 70%–100%，建议 85%，提示词给分类目标（交通 25%/住宿 35%/餐饮 20%/体验 20%）；前两次低于下限会把当前/目标分项喂回模型升级，第 3 次仍低只标 warning。生成/修订最多 3 次尝试，仍受 90 秒总时限约束。
-- 反水行程：`check_place_quality` 拒绝“城市中心公园/市中心街区/特色街区/当地博物馆”等泛化占位及跨天重复地点；与 `facts.py` 的来源/规范名称/别名去重校验互补。`repair_meal_conflicts` 对模型偶发的活动–用餐冲突按餐别常用时段找最近 60 分钟空档并写入 warning，找不到空档才拒绝。
-- 无 Key 示例由 `/api/trips/example` 使用有来源的地点库构造；候选不足时 409 让用户改日期或明确同意自由活动，不用旧占位模板补齐。一句话 Demo 预算解析支持数字在“预算”前（如“10万预算”）。
-- **全球真实地点（`world.py`）**：没有人工清单/高德候选时，用 Photon 定位城市 → Overpass 获取 20km 内真实 OSM 地点 → DBpedia 补摘要；约 80 个常见中文海外地名有别名映射；每类设置配额/评分/近邻去重；`evidence` 每条含 `summary/category/address/fee_note/links/primary_url` 与 `overview`；`web/facts-ui.js` 将活动名变可点击来源，并显示简介和官网/维基/地图/小红书搜索 chips。小红书只提供搜索外链，不抓取；OSM/DBpedia 不提供实时票价。
-- 修订指令可识别“第一天保持原样/别动/其他天不变”等保护表达，以及“预算不变/花费不能增加/总费用不变”等费用不增加表达；已勾选的 `protected_days` 始终是硬约束。修改预览只列实际变化字段，应用后才能保存，可撤销。
-- DeepSeek 调用默认 `thinking` 关闭（`TRIP_AGENT_THINKING=disabled`，可设 `enabled`）；`max_tokens=32000`；单次超时 45 秒、总时限 90 秒（`TRIP_AGENT_MODEL_TIMEOUT`、`TRIP_AGENT_MODEL_BUDGET` 可调）。JSON 解析失败、空输出、响应截断、429/5xx、网络超时及业务校验错误会在总时限内重试，最多 3 次尝试；401/402/403 不重试。请求体上限 200 KB。
-- 服务端按 `X-Trip-Client`（缺省回退到 IP）对生成、修订、地图、天气分别限流；前端请求超时 120 秒。手动编辑活动会清空该行程的 `checks`，因为手动改动不经过服务端校验；编辑后请重新核对时间与预算。
+两条分支使用同一套 LangGraph 和前端。`provider.env` 仅记录公开的默认服务名。主分支 `main` 为 `deepseek`，`muti-agent-version` 为 `modelflare`。可用进程环境变量 `TRIP_AGENT_PROVIDER` 切换服务，重启进程生效。密钥在仓库外，具体顺序与旧版变量见[部署说明](../../07.部署文件/部署说明.md)。合并分支时保留目标分支的 `provider.env`，检查所用模型与账户。代码不会在请求失败时切换供应商。
 
-从仓库根目录启动无需密钥的完整示例：
+## 本地接口
 
-```bash
-./01-AI旅行助手/06.源代码/trip-agent/start-local.sh
+| 方法与路径 | 行为 |
+| --- | --- |
+| GET /api/health | 返回 provider、模型、架构、密钥配置状态，railway 为 jisu、juhe、amap 或空字符串，flight 为布尔值 |
+| POST /api/trips/generate | 发送行程表单，生成计划 |
+| POST /api/trips/revise | 发送当前行程、修改指令、日期保护、费用限制及对话，返回提案 |
+| POST /api/trips/example | 根据提供的城市、日期、人数和预算构造有来源的示例，省略参数时使用默认值 |
+| POST /api/trips/evidence | 提交 trip，返回重新核对的地点和票价依据，不回写行程 |
+| POST /api/demo/generate | 发送空对象获取固定示例和流程记录 |
+| POST /api/demo/revise | 以本地规则调整示例行程 |
+| POST /api/weather/forecast | 提交 destination、start_date、end_date，返回 status、days 与 guidance，供工作台刷新 |
+| POST /api/map/day | 按服务端核对的地点返回当天底图、坐标与分段步行路线，跳过留白。仅在点开地图后调用 |
+| POST /api/memory/profile | 用空对象读取 version、items 和可选字段 fields |
+| POST /api/memory/learn | 提交 version 和 text，在本机提取用户主动要求保存的偏好 |
+| POST /api/memory/update | 提交 version、key 和 value，value 为 null 时删除该偏好 |
+| POST /api/memory/clear | 提交 version，清空本画像及记忆撤销记录 |
+| POST /api/memory/confirm | 应用行程修改时提交预览 version 和本轮原始指令 text，重新提取后保存 |
+| POST /api/memory/undo | 提交确认返回的 version，撤销最近一次仍有效的偏好修改 |
+
+POST 使用 application/json。规划接口默认一次返回 JSON。请求头 Accept 设为 application/x-ndjson 可接收进度，每行一个含 type 和 data 的对象。progress 表示阶段变化，result 表示最终方案，error 表示失败。流建立后即使 HTTP 状态为 200 也须检查终止事件。
+
+生成请求包含 origin、destination、start_date、end_date、duration、party_size、budget，可选 preferences、custom_requirements 和 sparse_policy。日期格式 YYYY-MM-DD，含起止日。修改请求包含 trip 和 instruction，可选 protected_days、keep_cost 和 conversation。trip 需带上完整 days 和原方案的 sparse_policy。返回 days、summary、checks、changed_days、weather、trace、model 和 calls。示例生成还返回输入 trip。
+
+## 地点与票价
+
+生成前按目的地检查候选覆盖。当前人工清单含成都 12 处和高密 4 处。在线规划可通过高德 Web 服务补充同城候选，地点记录不代表有票，`business.cost` 不作为票价。人工和高德均无候选时，使用 Photon 定位，Overpass 查询周边 OSM 地点，必要时退回 Photon 周边检索。无模型样例优先使用人工清单，其他城市可联网获取开放地点。小红书仅提供搜索链接。`web/demo-sample.json` 保留为旧版展示及回归输入。
+
+- 默认 `sparse_policy` 为 `strict`。天数大于候选数除以二向上取整时，返回 HTTP 409 和 `code=planning_coverage`，包括 candidate_count、recommended_days、can_relax。即使客户端请求逐行进度，也先执行这项检查。
+- 仅当 can_relax 为真并经用户确认，重发带 `"sparse_policy":"relaxed"` 的请求。没有景点的日期归并为一项零费用自由活动，保留餐食、住宿和必要交通。无候选仍会中止。
+- 程序按名称和别名核对全部日期，修改时排除不可改日占用的候选，只更新提交修改日期的票价。未改动的旧行程若有未收录地点，会保留并标为待核实。
+- `evidence.activities` 提供逐项地点来源、核对时间和门票状态。熊猫基地、武侯祠成人票价可核对官网，内存缓存最多 6 小时。只有有效且与活动预算一致的官网公布价才计入 `evidence.budget.published_ticket_total`。其余金额在 `estimated_remainder` 中。刷新不会改写已保存的行程。
+
+[主分支的实现与验证记录](../../12.真实数据与长行程修复/实现与验证.md)保留原始验证环境与数据范围。
+
+## 食宿与城际交通
+
+在工作台填入「上海到杭州，2 人高铁往返，住同一家酒店两晚，第二天午餐吃杭帮菜」。生成后查看「当天生活与交通安排」。餐厅人均价按人数相乘并向上取整，缺失时沿用预算。出发前、自备、返程途中等餐食不强行改成目的地商家。酒店匹配给出名称、地址、评分和高德入口，金额仍为每晚全员预算。周营业时间只用作筛选，菜单、忌口、实际营业和房态请再核对。
+
+| 交通来源 | 返回内容和金额处理 |
+| --- | --- |
+| 已配置 jisu 或 juhe | 按方向、日期、车站、席别、查询时余票及游览时段选直达车次。可用时为 `quoted`，显示查询时间，超过 5 分钟标为已过期 |
+| 高德跨城路线 | 提取单个直达铁路段的席别报价。多价按上限估算，`reference` 不指定可售车次 |
+| 沪杭票价公告 | 限上海虹桥与杭州东对应高速列车，显示公布价参考，其他线路不套用 |
+| 已配置 flight | 查询覆盖城市间当日直飞航班的参考价，含税、行李额及余票需另查 |
+| 暂无匹配 | `unknown` 保留预算，说明无密钥、无直达、时段冲突或服务不可用等原因 |
+| 工作台「录入已查票价」 | `manual` 记录单程每人单价和录入时间，修改受日期锁和预算约束，支持撤销 |
+
+服务端不会登录或抓取 12306。铁路密钥按 jisu、juhe 顺序选择一家。航班独立配置，样例不会触发上述查询。配置方法见[部署说明](../../07.部署文件/部署说明.md)。
+
+## 当天路线地图
+
+两个页面共用 `web/route-map.js`。请求体包含 `destination` 和 `activities`，最多 10 个地点。每项填 `place`，可选 `role` 为 sights、food、hotel。商户须附带高德 `place_id`。示例行程传 `demo: true`。服务端忽略客户端坐标，按名称、城市及编号复核。返回 `points`、`kind`、`expires_at` 等。高德分支另有 `system=GCJ-02`、`frame`、`backdrop`、`segments` 和 `skipped`。
+
+点击「只看景点」或「含餐饮住宿」切换路线，地点列表和编号可定位。部分地点无法解析时给出提示，断开的路段不累计为全程步行。底图只做临时缓存，导出保留商户、交通来源和步行明细。
+
+## 结果校验
+
+新增核对项 `budget_target` 展示分项合计和预算使用比例。低于参考区间 70% 时标为 warning，普通行程不因此重试。行程明确希望充分利用预算时建议约 85%，不虚构价格。部署时可设置 `TRIP_AGENT_BUDGET_POLICY=target` 对新建行程自动应用此目标，明确要求省钱时不触发低消费返工。系统在正常餐段内移动了未固定的用餐时间时，会用 `meal_repair` 列出前后时刻。
+
+生成和修改的响应包含真实使用的 `source`（deepseek、modelflare 或 demo），供工作台保存与导出。
+
+生成与修改在服务端检查活动和每餐 60 分钟的占用时段、跨午夜、往返日期与方向、正数总价及预算上限。支持带城市前缀的车站或机场名。返回 `checks.items` 的每个核对项包含 id、label、status、detail。票价、房源与开放情况仍需确认。摘要金额以明细为准。
+
+修改接受“第一天别动”“其他天不变”“总费用不增加”“住宿不变”等限制。返回 `changes` 逐日列出实际修改的字段，预览用这些字段对照原计划，应用后可以撤销。手动编辑后清除原核对结论。浏览器使用 `X-Trip-Client` 区分限流来源，和跨会话画像标识相互独立。
+
+## 工作流与天气
+
+健康检查的 workflow 为 langgraph，architecture 为 supervisor。两个规划入口共用编译后的 StateGraph。请求专属网关、预报函数和 MemoryManager 由 Runtime.context 提供。新建时需求摘要、景点票价核对、城际票价、天气与专业建议并行，修改按涉及日期和内容选角色。专业角色用独立的键写入 advice，统一合并后才开始规划。草案生成后再处理商户与交通。规则、天气、场馆及模型审查通常共用一次返工机会。新建时启用消费目标或明确写「用足预算」可扩展到最多三份草案，仍受整轮请求上限约束。图不持久化原始对话。
+
+请求成功时会返回 `elapsed_s`、`calls`、`usage`、`amap_usage` 和 `fare_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行、地理编码、跨城和缓存命中次数。`fare_usage.requests` 记录额外供应商请求次数。服务端不根据 token 猜测账单。
+
+返回 weather 为原始逐日预报，weather_guide 为日期到建议的映射，outdoor_places 为按天编号的露天地点索引。日期状态 level 可取 unknown、normal、caution 或 alert。checks.weather_exposure 列出本次规划受天气影响的地点。每日可选 weather_backup 字符串在修改预览、每日卡片和导出中展示。规则阈值及限制见[系统架构](../../04.架构设计/系统架构.md)。
+
+## 记忆接口约定
+
+浏览器按站点生成随机标识。记忆接口需要请求头 `X-Trip-Profile`，值为去连字符的随机 UUID，32 位小写十六进制。它仅用于本机原型的画像隔离，持有标识即可管理对应画像。请勿记录或分享。在线规划接口在用户开启时带此头，省略时沿用无长期记忆流程。示例、天气和地图忽略该头。
+
+首次读取返回 `{"version":"0","items":{},"fields":{...}}`。写入时必须带最近读到的 version，例如 `{"version":"0","text":"我不吃辣，喜欢博物馆"}`。每次有效写入都会返回新版本和完整画像。管理接口在版本过期时返回 HTTP 409，应重新读取并让用户核对。数据库不可用时返回 503。已通过审查的新行程如遇写入冲突，仍返回行程并附带 memory_warning。
+
+在线修改命中候选偏好时，响应包含 `memory_preview`，其中 version 用于确认，items 是展示给用户的偏好。预览本身不写库。确认时只发送原始修改指令，服务端按同一规则重新提取。未勾选「同时记住」或放弃时无需发确认请求。撤销仅在记忆启用且版本仍匹配时回退该次记忆。关闭记忆对后续请求生效。
+
+识别范围及角色分发见[系统架构](../../04.架构设计/系统架构.md)。接口不提供账号验证，请仅在受信任的本机环境使用。
+
+## 检查
+
+```powershell
+& "$HOME\.trip-agent\venv\Scripts\python.exe" -B -X utf8 -m unittest discover -s tests -v
 ```
 
-点击页面上的「无需密钥，打开完整示例行程」即可查看完整食宿交通和预算。若需调用 DeepSeek，先在仓库外保存密钥文件，然后使用 `TRIP_AGENT_KEY_FILE=/absolute/path/to/deepseek.key` 前缀启动同一脚本。`GET /api/health` 的 `ready` 字段用于确认密钥文件已配置。
+测试使用本地 HTTP 端口与模拟上游，不消耗模型额度。可另外用 Node.js 18+ 执行 `node --test tests/test_wish.js`，覆盖中文天数、跨年日期和不合法输入。执行 `node tests/test_demo.cjs` 检查同城十天、结果组件与导出。网页运行本身不需要 Node.js。
 
-默认只监听 `127.0.0.1:8765`，通过 SSH 转发访问。地图使用人工参考坐标、OSRM 步行道路与 OpenStreetMap 底图，不再调用模型猜坐标。暂无可靠坐标时不绘点，步行距离不能替代公交/驾车导航。天气由 Open-Meteo 提供，未来最多 16 天。熊猫基地、武侯祠可核对官网公布成人票价，失败回退为明确标注的历史参考；其余金额为全员预算估算。没有房源、班次、余票或成交价。
-
-## 一句话旅行 Demo
-
-打开 `http://127.0.0.1:8765/demo.html`，输入“我想从上海去成都玩3天，2个人，预算5000，不想早起，喜欢美食和 Citywalk”即可体验。`demo.js` 在浏览器本地把句子解析为出发地、目的地、天数、人数、预算与偏好，再调用现有 `/api/trips/generate`；配置密钥时为真实 DeepSeek 输出，无密钥时调用 `/api/trips/example` 构造有来源的示例；发生模型或数据错误时不会生成任意景点兜底。结果含逐日行程、预算环图、核对项、天气、地图搜索链接、复制/导出/分享，并可保存到完整工作台继续改。相关文件：`web/demo.html`、`web/demo.css`、`web/demo.js`、`web/demo-sample.json`。
-
-## 测试
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-47 个 Python 用例覆盖原有规则、17 项来源/地点/票价/长行程规则、预算目标区间、泛化占位/跨天重复地点、用餐时间自动微调，以及全球地点提供者（中文别名、歧义城市、DBpedia 过滤、外链/evidence 集成）等；可选 `node tests/test_demo.cjs` 检查同城一句话解析、结果组件及导出。并非真实模型质量评测。
-
-## 地点来源与覆盖
-
-静态清单在 `catalog/places.json`，当前人工覆盖成都 7 处、高密 4 处。`facts.py` 在模型规划前读取候选、检查覆盖，规划后按规范名称和别名跨日去重；未知地点被拒绝。`409 planning_coverage` 要求用户改日期或明确同意 `sparse_policy: relaxed`，之后才可留自由活动日，不自动安排周边城市。模型返回空活动日时仅在已同意留白的模式中转换为明确的自由活动。
-
-扩大候选覆盖可设置仓库外的 `TRIP_AGENT_AMAP_KEY_FILE=/absolute/path/to/amap-web.key`，需高德 **Web 服务 Key**。当前适配 v5 地点检索，未取得 Key，因此账号权限、配额和真实服务联通未验证；没有高德公交/驾车导航。`business.cost` 不作为门票价格。
-
-新增 `/api/trips/evidence` 核对当前行程的来源，刷新不自动改动保存价格；修改预览仍需确认后应用。官网票价内存缓存最长 6 小时，地图缓存最长 1 小时，密钥不传给浏览器。实现与实测记录见 `../../12.真实数据与长行程修复/实现与验证.md` 与 `../../13.全球真实地点与可点击来源/实现与验证.md`。
-
-全球城市（无人工清单且未配置高德 Key 时）使用 `world.py`：Photon 地理编码 + OpenStreetMap Overpass + DBpedia Lookup，全部为公开匿名接口；不抓取小红书（仅外链搜索）/Google Places（需 Key 且本机不可达）。首次陌生城市约 10–20 秒并内存缓存 6 小时；OSM 的 `fee/opening_hours` 是社区标签，票价/临时开放/库存仍需现场或官方核验。
+需要在线验证时先配置密钥，再新建短途行程并查看「协作记录」的模型名、调用次数和耗时。详情见[部署说明](../../07.部署文件/部署说明.md)。

@@ -5,4 +5,14 @@ __pycache__/
 .env.*
 *.key
 *.log
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+*.db
+*.db-wal
+*.db-shm
+.venv/
+.pytest_cache/
+.ruff_cache/
 01-AI旅行助手/06.源代码/trip-agent/web/ae.gif

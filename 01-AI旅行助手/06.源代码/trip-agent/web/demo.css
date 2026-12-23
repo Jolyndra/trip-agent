@@ -77,7 +77,11 @@ kbd{font-family:inherit;font-size:10px;border:1px solid #d8e2ec;border-bottom-wi
 .examples-label{font-size:11.5px;color:rgba(214,233,244,.62);margin-right:4px}
 .examples button{border:1px solid rgba(255,255,255,.19);background:rgba(255,255,255,.06);color:#d7e9f4;border-radius:999px;padding:7px 12px;font-size:11.5px;cursor:pointer;transition:.18s;text-align:left}
 .examples button:hover{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.35)}
-.hero-footnote{position:relative;z-index:1;max-width:1180px;margin:17px auto 0;color:rgba(199,223,236,.56);font-size:11.5px}
+.hero-footnote{position:relative;z-index:1;max-width:1180px;margin:17px auto 0;color:#c7dfec;font-size:12px;line-height:1.7}
+.hero-footnote .sample-only{border:0;border-bottom:1px dotted currentColor;color:#adf2e7;background:none;padding:2px 0;font:inherit;cursor:pointer}
+.hero-footnote .sample-only:disabled{opacity:.65;cursor:progress}
+#profile-option:not([hidden]){display:flex;align-items:center;gap:6px;margin-top:8px;cursor:pointer}
+#use-profile{accent-color:var(--teal,#31837f);width:16px;height:16px;flex:none}
 .hero-footnote code{color:#b5e8e2;background:rgba(255,255,255,.08);border-radius:4px;padding:2px 5px}
 
 .workspace{max-width:1180px;margin:0 auto;padding:28px 24px 60px;scroll-margin-top:72px}

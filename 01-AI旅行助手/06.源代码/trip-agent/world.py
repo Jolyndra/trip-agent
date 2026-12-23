@@ -15,16 +15,17 @@ import copy
 import html
 import json
 import math
-import os
 import re
 import threading
 import time
 import unicodedata
-import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http.client import HTTPException
+
+from trip.gateway import NoRedirect
 
 UA = "TripAgentCourse/2.0 (local course prototype; public-data lookup)"
 TTL = 6 * 3600
@@ -33,7 +34,7 @@ OVERPASS = "https://overpass-api.de/api/interpreter"
 DBPEDIA = "https://lookup.dbpedia.org/api/search?"
 RADIUS_METRES = 20_000
 FAMILY_QUOTAS = {"landmark": 10, "museum": 8, "historic": 10, "park": 5, "family": 4}
-ENRICH_LIMIT = 24
+ENRICH_LIMIT = 8
 _cache: dict[str, tuple[float, dict]] = {}
 _dbpedia_cache: dict[str, tuple[float, dict | None]] = {}
 _lock = threading.Lock()
@@ -89,7 +90,8 @@ def now() -> str:
 def _fold(text: str) -> str:
     text = unicodedata.normalize("NFKD", str(text or ""))
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", text.casefold())
+    # Do not collapse distinct names written in kana, Hangul or other non-Latin scripts.
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
 def _plain(text: str) -> str:
@@ -126,8 +128,11 @@ def _get_json(url: str, timeout: float = 12.0, body: bytes | None = None):
     if body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     request = urllib.request.Request(url, data=body, headers=headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read(8_000_000).decode("utf-8"))
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
+        obj = json.loads(response.read(8_000_000).decode("utf-8"))
+        if not isinstance(obj, dict):
+            raise ValueError("Expected JSON object")
+        return obj
 
 
 def geocode(city: str) -> dict | None:
@@ -136,38 +141,77 @@ def geocode(city: str) -> dict | None:
     url = PHOTON + urllib.parse.urlencode({"q": lookup_name, "limit": 8, "lang": "en"})
     try:
         data = _get_json(url, timeout=12)
-    except (OSError, ValueError):
+    except (OSError, HTTPException, ValueError, TypeError, AttributeError):
         return None
     best, best_score = None, -10_000
-    for feature in data.get("features", []):
+    features = data.get("features")
+    if not isinstance(features, list):
+        return None
+    for feature in features[:8]:
+        if not isinstance(feature, dict) or not isinstance(feature.get("properties"), dict):
+            continue
         props = feature.get("properties") or {}
         if props.get("osm_key") != "place":
             continue
         value = str(props.get("osm_value") or "")
-        if value in ("country", "continent", "ocean", "sea", "island", "islet", "locality", "hamlet", "square"):
+        if value in (
+            "country",
+            "continent",
+            "ocean",
+            "sea",
+            "island",
+            "islet",
+            "locality",
+            "hamlet",
+            "square",
+        ):
             continue
-        coords = (feature.get("geometry") or {}).get("coordinates") or []
-        if len(coords) != 2:
+        geometry = feature.get("geometry")
+        coords = geometry.get("coordinates") if isinstance(geometry, dict) else None
+        if (
+            not isinstance(coords, list)
+            or len(coords) != 2
+            or not all(type(v) in (int, float) for v in coords)
+            or not (-180 <= coords[0] <= 180 and -85 < coords[1] < 85)
+        ):
             continue
-        score = {"city": 10, "town": 8, "village": 5, "municipality": 8, "county": 2,
-                 "region": 2, "province": 3, "state": 3}.get(value, 0)
+        country_code = str(props.get("country_code") or props.get("countrycode") or "").upper()
+        score = {
+            "city": 10,
+            "town": 8,
+            "village": 5,
+            "municipality": 8,
+            "county": 2,
+            "region": 2,
+            "province": 3,
+            "state": 3,
+        }.get(value, 0)
         if props.get("type") == "city":
             score += 5
         if _fold(props.get("name", "")) in {_fold(lookup_name), _fold(city)}:
             score += 6
-        if props.get("country_code") == "CN" and re.search(r"[\u4e00-\u9fff]", city):
+        if country_code == "CN" and re.search(r"[\u4e00-\u9fff]", city):
             score += 1
         if score > best_score:
-            best, best_score = {"name": str(props.get("name") or city), "country": str(props.get("country") or ""),
-                                "country_code": str(props.get("country_code") or ""), "lat": float(coords[1]),
-                                "lon": float(coords[0]), "osm_type": str(props.get("osm_type") or ""),
-                                "osm_id": props.get("osm_id"), "checked_at": now()}, score
+            best, best_score = (
+                {
+                    "name": str(props.get("name") or city),
+                    "country": str(props.get("country") or ""),
+                    "country_code": country_code,
+                    "lat": float(coords[1]),
+                    "lon": float(coords[0]),
+                    "osm_type": str(props.get("osm_type") or ""),
+                    "osm_id": props.get("osm_id"),
+                    "checked_at": now(),
+                },
+                score,
+            )
     return best
 
 
 def _overpass_query(lat: float, lon: float) -> str:
     radius = RADIUS_METRES
-    return f"""[out:json][timeout:30];
+    return f"""[out:json][timeout:12];
 (
  nwr["tourism"~"attraction|museum|gallery|viewpoint|zoo|theme_park|aquarium|garden"](around:{radius},{lat},{lon});
  nwr["historic"~"castle|palace|manor|fort|ruins|archaeological_site|temple|shrine|city_gate|abbey|monastery"](around:{radius},{lat},{lon});
@@ -180,18 +224,65 @@ out center tags;"""
 
 def _fetch_osm(lat: float, lon: float) -> list[dict]:
     body = urllib.parse.urlencode({"data": _overpass_query(lat, lon)}).encode()
-    for attempt in range(2):
+    try:
+        data = _get_json(OVERPASS, timeout=14, body=body)
+    except (OSError, HTTPException, ValueError):
+        return []
+    elements = data.get("elements")
+    return elements if isinstance(elements, list) else []
+
+
+def _nearby(geo: dict) -> list[dict]:
+    """Fallback to a single bounded Photon query, retaining original OSM IDs and tags."""
+    types = {"N": "node", "W": "way", "R": "relation"}
+    categories = [
+        "tourism:museum",
+        "tourism:attraction",
+        "historic:castle",
+        "leisure:garden",
+        "leisure:park",
+    ]
+    url = "https://photon.komoot.io/reverse?" + urllib.parse.urlencode(
+        {
+            "lat": geo["lat"],
+            "lon": geo["lon"],
+            "radius": 12,
+            "limit": 40,
+            "lang": "en",
+            "osm_tag": categories,
+        },
+        doseq=True,
+    )
+    try:
+        data = _get_json(url, timeout=7)
+    except (OSError, HTTPException, ValueError):
+        return []
+    rows = []
+    features = data.get("features")
+    if not isinstance(features, list):
+        return []
+    for feature in features[:40]:
         try:
-            data = _get_json(OVERPASS, timeout=40, body=body)
-            return data.get("elements", []) if isinstance(data, dict) else []
-        except urllib.error.HTTPError as error:
-            if attempt == 0 and error.code in (429, 502, 503, 504):
-                time.sleep(1.1)
+            info = feature["properties"]
+            lon, lat = feature["geometry"]["coordinates"]
+            osm_type = types[info["osm_type"]]
+            key, value = info["osm_key"], info["osm_value"]
+            if f"{key}:{value}" not in categories or not info.get("name"):
                 continue
-            return []
-        except (OSError, ValueError):
-            return []
-    return []
+            if (
+                geo.get("country_code")
+                and info.get("countrycode")
+                and (info["countrycode"].upper() != geo["country_code"].upper())
+            ):
+                continue
+            tags = {"name": info["name"], key: value}
+            for part in ("city", "district", "street", "housenumber"):
+                if info.get(part):
+                    tags["addr:" + part] = info[part]
+            rows.append(dict(type=osm_type, id=info["osm_id"], tags=tags, lat=lat, lon=lon))
+        except (TypeError, KeyError, ValueError, AttributeError):
+            continue
+    return rows
 
 
 def _family(tags: dict) -> str:
@@ -320,7 +411,7 @@ def _dbpedia_lookup(query: str, city: str = "", country: str = "") -> dict | Non
     url = DBPEDIA + urllib.parse.urlencode({"query": query, "format": "json", "maxResults": 10})
     result = None
     try:
-        data = _get_json(url, timeout=8)
+        data = _get_json(url, timeout=5)
         for doc in data.get("docs", []):
             labels = doc.get("label") or []
             label = _plain(labels[0]) if labels else ""
@@ -338,9 +429,11 @@ def _dbpedia_lookup(query: str, city: str = "", country: str = "") -> dict | Non
                       "wikipedia_url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(slug),
                       "resource": resource, "checked_at": now()}
             break
-    except (OSError, ValueError):
+    except (OSError, HTTPException, ValueError, TypeError, AttributeError):
         result = None
     with _lock:
+        if len(_dbpedia_cache)>=512:
+            _dbpedia_cache.pop(next(iter(_dbpedia_cache)))
         _dbpedia_cache[key] = (time.monotonic(), copy.deepcopy(result))
     return result
 
@@ -354,12 +447,15 @@ def _fallback_summary(tags: dict, family: str, address: str) -> str:
 
 
 def _public_place(element: dict, geo: dict, city: str) -> dict | None:
-    tags = element.get("tags") or {}
-    name = _display_name(tags)
-    if not name or not tags.get("name"):
+    if not isinstance(element, dict) or not isinstance(element.get("tags"), dict):
         return None
-    lat = element.get("lat") if element.get("lat") is not None else (element.get("center") or {}).get("lat")
-    lon = element.get("lon") if element.get("lon") is not None else (element.get("center") or {}).get("lon")
+    tags = {k: v for k, v in element["tags"].items() if isinstance(k, str) and isinstance(v, str)}
+    name = _display_name(tags)
+    if not name or len(name) > 90 or not tags.get("name"):
+        return None
+    center = element.get("center") if isinstance(element.get("center"), dict) else {}
+    lat = element.get("lat", center.get("lat"))
+    lon = element.get("lon", center.get("lon"))
     if lat is None or lon is None:
         return None
     try:
@@ -369,7 +465,14 @@ def _public_place(element: dict, geo: dict, city: str) -> dict | None:
     family = _family(tags)
     element_type = str(element.get("type") or "node")
     element_id = str(element.get("id") or "")
-    if not element_id:
+    distance = math.hypot(
+        (lat - geo["lat"]) * 111, (lon - geo["lon"]) * 111 * math.cos(math.radians(geo["lat"]))
+    )
+    if not (-85 < lat < 85 and -180 <= lon <= 180 and distance < RADIUS_METRES / 1000 + 1):
+        return None
+    if element_type not in {"node", "way", "relation"} or not re.fullmatch(
+        r"[0-9]{1,18}", element_id
+    ):
         return None
     aliases = [alias for alias in _alias_names(tags) if alias != name]
     address = _address(tags, city)
@@ -382,19 +485,41 @@ def _public_place(element: dict, geo: dict, city: str) -> dict | None:
     qid = str(tags.get("wikidata") or "").strip()
     wikidata_url = f"https://www.wikidata.org/wiki/{qid}" if re.fullmatch(r"Q\d+", qid) else ""
     osm_url = f"https://www.openstreetmap.org/{element_type}/{element_id}"
-    map_url = f"https://www.openstreetmap.org/?mlat={lat:.5f}&mlon={lon:.5f}#map=16/{lat:.5f}/{lon:.5f}"
-    xhs_url = ("https://www.xiaohongshu.com/search_result?keyword="
-               + urllib.parse.quote(f"{name} {city} 攻略"))
+    map_url = (
+        f"https://www.openstreetmap.org/?mlat={lat:.5f}&mlon={lon:.5f}#map=16/{lat:.5f}/{lon:.5f}"
+    )
+    xhs_url = "https://www.xiaohongshu.com/search_result?keyword=" + urllib.parse.quote(
+        f"{name} {city} 攻略"
+    )
     return {
-        "id": f"osm:{element_type}/{element_id}", "name": name, "aliases": aliases,
-        "source": osm_url, "source_label": "OpenStreetMap 地点要素（社区标注，可打开核对）",
-        "checked_at": now(), "ticket": None, "opening": opening, "coordinates": [lat, lon],
-        "summary": summary, "category": FAMILY_LABELS.get(family, "真实地点"),
-        "address": address, "fee_note": fee_note, "website": website,
-        "wikipedia_url": wikipedia_url, "wikidata_url": wikidata_url, "dbpedia_url": "",
-        "map_url": map_url, "xhs_url": xhs_url, "osm_tags": {k: v for k, v in tags.items() if len(str(v)) < 160},
-        "family": family, "score": _score(tags, lat, lon, geo["lat"], geo["lon"]),
-        "enrich_name": str(tags.get("name:en") or (tags.get("name") if not re.search(r"[\u4e00-\u9fff]", str(tags.get("name"))) else "")).strip(),
+        "id": f"osm:{element_type}/{element_id}",
+        "name": name,
+        "aliases": aliases,
+        "source": osm_url,
+        "source_label": "OpenStreetMap 地点要素（社区标注，可打开核对）",
+        "checked_at": now(),
+        "ticket": None,
+        "opening": opening,
+        "coordinates": [lat, lon],
+        "summary": summary,
+        "category": FAMILY_LABELS.get(family, "真实地点"),
+        "address": address,
+        "fee_note": fee_note,
+        "website": website,
+        "wikipedia_url": wikipedia_url,
+        "wikidata_url": wikidata_url,
+        "dbpedia_url": "",
+        "map_url": map_url,
+        "xhs_url": xhs_url,
+        "osm_tags": {k: v for k, v in tags.items() if len(str(v)) < 160},
+        "family": family,
+        "score": _score(tags, lat, lon, geo["lat"], geo["lon"]),
+        "enrich_name": str(
+            tags.get("name:en")
+            or (
+                tags.get("name") if not re.search(r"[\u4e00-\u9fff]", str(tags.get("name"))) else ""
+            )
+        ).strip(),
     }
 
 
@@ -412,6 +537,15 @@ def _enrich(places: list[dict], city: str, country: str) -> None:
                 place["wikipedia_url"] = info["wikipedia_url"]
 
 
+def cached_geo(city: str) -> dict | None:
+    """Use the same centre as the OSM catalogue for the weather lookup."""
+    with _lock:
+        cached = _cache.get(("places", _fold(city.removesuffix("市"))))
+    if cached and time.monotonic() - cached[0] < TTL:
+        return copy.deepcopy(cached[1].get("geo"))
+    return None
+
+
 def places_for(city: str) -> tuple[list[dict], str, dict | None]:
     """Return (places, note, overview) for a city; failures are explicit, never fabricated."""
     city = re.sub(r"市$", "", city.strip()) or city.strip()
@@ -424,6 +558,12 @@ def places_for(city: str) -> tuple[list[dict], str, dict | None]:
     if not geo:
         return [], "全球开放数据未找到该城市中心；未生成替代地点。", None
     raw = _fetch_osm(geo["lat"], geo["lon"])
+    provider = "Overpass"
+    if not raw:
+        raw = _nearby(geo)
+        provider = "Photon"
+    if not raw:
+        return [], "全球开放数据暂未返回可定位的景点，未生成替代地点。", None
     ranked: list[tuple[float, dict]] = []
     seen_ids: set[str] = set()
     seen_names: set[str] = set()
@@ -441,8 +581,11 @@ def places_for(city: str) -> tuple[list[dict], str, dict | None]:
         ranked.append((place["score"], place))
     selected: list[dict] = []
     for family, quota in FAMILY_QUOTAS.items():
-        chosen = [item for score, item in sorted(ranked, key=lambda pair: (-pair[0], pair[1]["name"]))
-                  if item["family"] == family][:quota]
+        chosen = [
+            item
+            for score, item in sorted(ranked, key=lambda pair: (-pair[0], pair[1]["name"]))
+            if item["family"] == family
+        ][:quota]
         selected.extend(chosen)
     # Remove near-duplicate names of the same compound (e.g. zoo east/west gardens).
     final: list[dict] = []
@@ -452,11 +595,17 @@ def places_for(city: str) -> tuple[list[dict], str, dict | None]:
         if core in cores and place["family"] in ("family", "park", "museum"):
             continue
         if place["family"] in ("landmark", "historic"):
-            near = any(other["family"] == place["family"]
-                       and math.hypot((other["coordinates"][0] - place["coordinates"][0]) * 111,
-                                      (other["coordinates"][1] - place["coordinates"][1]) * 111
-                                      * math.cos(math.radians(place["coordinates"][0]))) < (0.45 if place["family"] == "landmark" else 0.65)
-                       for other in final)
+            near = any(
+                other["family"] == place["family"]
+                and math.hypot(
+                    (other["coordinates"][0] - place["coordinates"][0]) * 111,
+                    (other["coordinates"][1] - place["coordinates"][1])
+                    * 111
+                    * math.cos(math.radians(place["coordinates"][0])),
+                )
+                < (0.45 if place["family"] == "landmark" else 0.65)
+                for other in final
+            )
             if near:
                 continue
         cores.add(core)
@@ -469,16 +618,25 @@ def places_for(city: str) -> tuple[list[dict], str, dict | None]:
     overview = None
     city_info = _dbpedia_lookup(geo["name"] or city, geo["name"] or city, geo.get("country", ""))
     if city_info:
-        overview = {"label": city_info["label"], "summary": city_info["summary"],
-                    "url": city_info.get("dbpedia_url", ""), "wikipedia_url": city_info.get("wikipedia_url", ""),
-                    "source": "DBpedia Lookup（维基百科摘要）", "checked_at": city_info["checked_at"],
-                    "country": geo.get("country", ""), "coordinates": [geo["lat"], geo["lon"]],
-                    "geo_source": "Photon / OpenStreetMap 地理编码",
-                    "map_url": f"https://www.openstreetmap.org/?mlat={geo['lat']:.5f}&mlon={geo['lon']:.5f}#map=12/{geo['lat']:.5f}/{geo['lon']:.5f}",
-                    "xhs_url": "https://www.xiaohongshu.com/search_result?keyword=" + urllib.parse.quote(f"{city} 旅游攻略")}
+        overview = {
+            "label": city_info["label"],
+            "summary": city_info["summary"],
+            "url": city_info.get("dbpedia_url", ""),
+            "wikipedia_url": city_info.get("wikipedia_url", ""),
+            "source": "DBpedia Lookup（维基百科摘要）",
+            "checked_at": city_info["checked_at"],
+            "country": geo.get("country", ""),
+            "coordinates": [geo["lat"], geo["lon"]],
+            "geo_source": "Photon / OpenStreetMap 地理编码",
+            "map_url": f"https://www.openstreetmap.org/?mlat={geo['lat']:.5f}&mlon={geo['lon']:.5f}#map=12/{geo['lat']:.5f}/{geo['lon']:.5f}",
+            "xhs_url": "https://www.xiaohongshu.com/search_result?keyword="
+            + urllib.parse.quote(f"{city} 旅游攻略"),
+        }
     if final:
-        note = (f"新增 {len(final)} 个来自 OpenStreetMap 的海外/开放数据候选：地点名称、坐标、类型与开放时间取自 OSM 公开标注；"
-                "部分简介来自 DBpedia 百科摘要，其余为 OSM 标签说明。票价与实时营业未核验；小红书仅提供外部搜索链接，未抓取笔记。")
+        note = (
+            f"新增 {len(final)} 个 OpenStreetMap 地点（{provider}）。地点名称、坐标、类型与开放时间取自 OSM 公开标注；"
+            "部分简介来自 DBpedia 百科摘要，其余为 OSM 标签说明。票价与实时营业未核验；小红书仅提供外部搜索链接，未抓取笔记。"
+        )
     else:
         note = "全球开放数据（Photon/Overpass）暂未找到足够景点候选；未生成替代地点。"
     data = {"places": final, "note": note, "overview": overview, "geo": geo}
