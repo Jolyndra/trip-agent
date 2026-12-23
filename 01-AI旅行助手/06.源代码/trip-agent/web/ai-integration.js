@@ -1,5 +1,4 @@
 /* Live DeepSeek planning, layered over the local demonstration features. */
-const demoRevise = revise;
 const baseRenderTrip = renderTrip;
 const cleanSummary = value => String(value || '').replace(/[。！？!?.]+$/u, '');
 const weatherPending = new Set();
@@ -64,7 +63,7 @@ async function apiPost(path, body) {
   }
   let result;
   try { result = await response.json(); } catch { throw new Error('服务返回的数据无法读取'); }
-  if (!response.ok) throw new Error(result.error || '请求失败，请稍后重试');
+  if (!response.ok) { const error = new Error(result.error || '请求失败，请稍后重试'); error.details = result; throw error; }
   return result;
 }
 
@@ -177,7 +176,7 @@ $('end-date').value = addDays(today, 9);
 $('start-date').onchange = () => { $('end-date').min = $('start-date').value; if ($('end-date').value < $('start-date').value) $('end-date').value = addDays($('start-date').value, 2); };
 document.querySelectorAll('[data-preset]').forEach(button => button.onclick = () => {
   $('destination').value = button.dataset.preset;
-  setPreferences({成都:['美食','Citywalk','慢节奏'],上海:['博物馆','Citywalk','摄影'],杭州:['自然风光','慢节奏','摄影']}[button.dataset.preset] || []);
+  setPreferences({成都:['美食','Citywalk','慢节奏'],高密:['慢节奏','摄影'],上海:['博物馆','Citywalk','摄影'],杭州:['自然风光','慢节奏','摄影']}[button.dataset.preset] || []);
   $('destination').focus();
 });
 
@@ -201,13 +200,13 @@ $('plan-form').onsubmit = async event => {
   button.disabled = true;
   button.innerHTML = 'DeepSeek 正在规划…';
   try {
-    const result = await apiPost('/api/trips/generate', {origin, destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements});
+    const result = await TripFacts.request(apiPost, '/api/trips/generate', {origin, destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements});
     const trip = total({
       id: crypto.randomUUID(), origin, destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements,
       source: 'deepseek', previous: null, days: result.days,
       complete_plan: true, protected_days: [], keep_cost: false, conversation: [],
-      checks: result.checks,
-      data_note: `DeepSeek 规划参考：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${party_size} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`
+      checks: result.checks, evidence: result.evidence, sparse_policy: result.sparse_policy,
+      data_note: `DeepSeek 规划参考：${cleanSummary(result.summary)}。部分景点公布票价见来源面板；食宿交通等其余金额为 ${party_size} 人预算估算，房源和班次未查询。`
     });
     selected = 0;
     save(trip);
@@ -222,7 +221,6 @@ $('plan-form').onsubmit = async event => {
 };
 
 revise = async function (event) {
-  if (current?.source !== 'deepseek') return demoRevise(event);
   event.preventDefault();
   const instruction = $('instruction').value.trim();
   if (!instruction) return toast('请输入调整要求');
@@ -232,7 +230,7 @@ revise = async function (event) {
   const before = copy(current);
   try {
     const result = await apiPost('/api/trips/revise', {
-      trip: {origin: before.origin, destination: before.destination, start_date: before.start_date, duration: before.duration, party_size: before.party_size || 1, budget: before.budget, complete_plan: !!before.complete_plan, days: before.days},
+      trip: {origin: before.origin, destination: before.destination, start_date: before.start_date, duration: before.duration, party_size: before.party_size || 1, budget: before.budget, complete_plan: !!before.complete_plan, sparse_policy: before.sparse_policy || 'strict', days: before.days},
       instruction, protected_days: before.protected_days || [], keep_cost: !!before.keep_cost
     });
     if (current?.id !== before.id) return toast('当前行程已切换，请在新行程中重新提交调整');
@@ -288,7 +286,9 @@ function showRevisionPreview(before, result, instruction, submitButton) {
     current.days = result.days;
     current.previous = old;
     current.checks = result.checks;
-    current.data_note = `DeepSeek 调整：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${current.party_size || 1} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`;
+    current.evidence = result.evidence;
+    current.route_cache = {};
+    current.data_note = `DeepSeek 调整：${cleanSummary(result.summary)}。公布票价见来源面板；食宿交通为 ${current.party_size || 1} 人预算估算，房源和班次未查询。`;
     current.conversation = [...(current.conversation || []), {role:'user', text:instruction}, {role:'agent', text:result.summary}].slice(-12);
     save(total(current));
     toast(`已应用第 ${result.changed_days.join('、')} 天的修改，可撤销`);
@@ -300,7 +300,7 @@ fetch('/api/health', {cache:'no-store'})
   .then(response => response.ok ? response.json() : null)
   .then(status => {
     if (status?.ready) {
-      document.querySelector('.nav-tag').innerHTML = '<i class="status-dot"></i> DeepSeek AI 已连接';
+      document.querySelector('.nav-tag').innerHTML = '<i class="status-dot"></i> DeepSeek API 已配置';
       document.querySelector('.form-footnote').textContent = 'DeepSeek 全程规划 · Open-Meteo 天气 · 酒店房源和交通票价未实时核验';
     } else {
       document.querySelector('.nav-tag').innerHTML = '<i class="status-dot status-off"></i> AI 服务未就绪';

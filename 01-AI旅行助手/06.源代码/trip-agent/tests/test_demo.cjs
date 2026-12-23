@@ -1,0 +1,20 @@
+// Optional Node check: parses a real regression input and renders all result helpers.
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const context = vm.createContext({console, Date, URLSearchParams, document:{addEventListener(){}}});
+context.window = context;
+vm.runInContext(fs.readFileSync(path.join(root, 'web/facts-ui.js'), 'utf8'), context);
+vm.runInContext(fs.readFileSync(path.join(root, 'web/demo.js'), 'utf8').replace(/\ninit\(\);\s*$/, ''), context);
+const parsed = vm.runInContext("parseWish('从高密出发，在高密玩10天，1个人，预算10000')", context);
+assert.equal(parsed.origin, '高密');
+assert.equal(parsed.destination, '高密');
+assert.equal(parsed.days, 10);
+assert.equal(parsed.partySize, 1);
+context.trip = JSON.parse(fs.readFileSync(path.join(root, 'web/demo-sample.json'), 'utf8'));
+const output = vm.runInContext('budgetDonutHtml(trip) + checksHtml(trip) + weatherHtml(trip) + tripMarkdown(trip)', context);
+assert(output.includes('预计花费'));
+assert(output.includes('数据来源'));
+console.log('PASS: 高密同城十天解析、预算/检查/天气组件及 Markdown 导出');

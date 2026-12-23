@@ -29,7 +29,7 @@ function dateRange(trip) {
 }
 
 /* ------------------------------------------------------------------ parsing */
-const KNOWN_CITIES = ['成都','上海','北京','杭州','西安','重庆','广州','深圳','南京','苏州','厦门','三亚','大理','丽江','青岛','长沙','武汉','香港','澳门','东京','大阪','京都','首尔','曼谷','新加坡','巴黎','伦敦','纽约','悉尼','冰岛','西藏','新疆','云南','海南'];
+const KNOWN_CITIES = ['成都','高密','上海','北京','杭州','西安','重庆','广州','深圳','南京','苏州','厦门','三亚','大理','丽江','青岛','长沙','武汉','香港','澳门','东京','大阪','京都','首尔','曼谷','新加坡','巴黎','伦敦','纽约','悉尼','冰岛','西藏','新疆','云南','海南'];
 const PREFERENCE_RULES = [
   [/美食|好吃|小吃|吃货|吃吃喝喝/, '美食'],
   [/自然风光|风景|山水|海边|海岛|雪山|湖/, '自然风光'],
@@ -78,6 +78,7 @@ function parseWish(rawText) {
   }
   const otherHits = cityHits.filter(hit => hit.city !== origin);
   if (otherHits.length) destination = otherHits[0].city;
+  if (!destination && origin && cityHits.filter(hit => hit.city === origin).length > 1) destination = origin;
   if (!destination) {
     const toMatch = text.match(/(?:想去|想去的地方是|目的地|去|到|前往|飞往|飞)\s*([\u4e00-\u9fa5]{2,10}?)(?=玩|旅游|旅行|逛|待|呆|住|自由行|，|,|。|！|!|\s|$)/);
     if (toMatch && !/^(哪|哪里|哪儿|什么地方)$/.test(toMatch[1])) destination = toMatch[1];
@@ -155,7 +156,7 @@ async function apiPost(path, body) {
   } catch { throw new Error('连接行程服务失败，请确认服务已启动'); }
   let result;
   try { result = await response.json(); } catch { throw new Error('服务返回的数据无法读取'); }
-  if (!response.ok) throw new Error(result.error || '请求失败，请稍后重试');
+  if (!response.ok) { const error = new Error(result.error || '请求失败，请稍后重试'); error.details = result; throw error; }
   return result;
 }
 function toast(text) {
@@ -202,7 +203,7 @@ function paintHealth() {
   if (state.health) {
     pill.classList.add('ai-ready');
     pill.title = '已配置 DeepSeek 密钥，将由真实大模型生成';
-    pill.innerHTML = '<i aria-hidden="true"></i><span>DeepSeek 已连接</span>';
+    pill.innerHTML = '<i aria-hidden="true"></i><span>DeepSeek 已配置</span>';
   } else {
     pill.classList.add('ai-offline');
     pill.title = '未检测到可用密钥；将展示本地演示样例（配置 TRIP_AGENT_KEY_FILE 后可接入真实模型）';
@@ -244,88 +245,6 @@ function costCategories(trip) {
   return result;
 }
 function totalCost(trip) { return Object.values(costCategories(trip)).reduce((a,b) => a + b, 0); }
-function demoChecks(trip) {
-  const total = totalCost(trip);
-  return {estimated_cost:total, budget:trip.budget, within_budget:total <= trip.budget, cost_not_increased:true,
-    items:[
-      {id:'structure', label:'天数与每日食宿、往返交通齐全', status:'passed', detail:`共 ${trip.duration} 天；每日有餐、过夜日有住宿、首尾日有往返交通`},
-      {id:'timeline', label:'时间线已按规则预排', status:'passed', detail:'演示样例按活动时长与每餐 60 分钟预留排布；未调用大模型'},
-      {id:'travel_legs', label:'往返交通方向与日期正确', status:'passed', detail:`去程 ${trip.origin}→${trip.destination} 在第 1 天；返程在第 ${trip.duration} 天`},
-      {id:'budget', label:'总费用估算不超过全程预算', status:'passed', detail:`估算 ${money(total)} ≤ 预算 ${money(trip.budget)}`},
-      {id:'price_verification', label:'实时票价、房价与开放时间核验', status:'unverified', detail:'未接入实时票务/酒店/开放时间接口；所有金额和开放信息为规划估算，出行前请自行核对。'}
-    ]};
-}
-
-/* ------------------------------------------------------------------ offline local demo */
-const LOCAL_PLACES = {
-  成都: [['宽窄巷子','漫步老街，品尝成都小吃',0],['人民公园','喝盖碗茶，感受城市慢生活',15],['春熙路','逛街与晚餐',80],['武侯祠','了解三国历史',50],['锦里','漫游传统街巷',60],['杜甫草堂','参观诗人故居',50],['成都博物馆','欣赏城市历史展览',0],['文殊院','走访古寺与周边街区',0],['建设路','寻找本地风味',70]],
-  上海: [['外滩','沿江欣赏城市建筑',0],['南京东路','步行街漫游',30],['豫园','体验老上海街区',40],['武康路','梧桐街道 Citywalk',0],['上海博物馆','欣赏艺术与历史藏品',0],['新天地','街区漫游与晚餐',90]],
-  北京: [['故宫博物院','参观宫殿与展览',60],['景山公园','俯瞰中轴线',10],['南锣鼓巷','胡同漫游',40],['天坛公园','游览古代祭祀建筑',35],['前门大街','品尝北京风味',80],['国家博物馆','参观历史展览',0]],
-  杭州: [['西湖','湖滨散步与观景',0],['断桥','沿湖轻松漫步',0],['南宋御街','老街与地方小吃',50],['灵隐寺','参观古寺',45],['中国丝绸博物馆','了解丝绸文化',0],['河坊街','夜游街区',60]],
-  西安: [['陕西历史博物馆','看周秦汉唐文物，提前核对预约信息',0],['西安城墙','城墙骑行或漫步，俯看古城',54],['回民街','寻找西安小吃与烟火气',0],['大雁塔北广场','看城市地标与夜幕灯光',0],['碑林博物馆','看历代书法碑刻',65],['永兴坊','品尝陕西各地小吃',0],['钟鼓楼广场','老城中心漫步',0],['大唐不夜城','夜游步行街，体验唐风灯影',0],['西安博物院','在小雁塔旁了解城市历史',0]]
-};
-function buildLocalTrip(parsed) {
-  const city = parsed.destination;
-  const base = LOCAL_PLACES[city];
-  const places = base || [[`${city}城市中心`, `抵达${city}的城市中心，熟悉街区与交通（通用演示模板，请核对具体地点）`, 0], [`${city}当地博物馆`, `了解${city}的历史文化，开放时间请核对`, 0], [`${city}特色街区`, `漫步当地街区，体验日常烟火气（通用演示模板）`, 50], [`${city}城市公园`, `在城市公园里放慢脚步，休息与看风景`, 0]];
-  const per = parsed.partySize;
-  const lodgingCost = Math.round(Math.min(1200, Math.max(140, parsed.budget * 0.22 / Math.max(1, parsed.days - 1))));
-  const travelCost = Math.round(Math.min(1400, Math.max(220, parsed.budget * 0.15)));
-  const days = [];
-  for (let i = 0; i < parsed.days; i++) {
-    const last = i === parsed.days - 1;
-    const count = i === 0 && parsed.days === 1 ? 2 : (last && parsed.days > 1 ? 2 : 3);
-    const activities = Array.from({length: count}, (_, j) => {
-      const place = places[(i * 3 + j) % places.length];
-      return {time:['09:30','13:30','16:30'][j], place: place[0], description: place[1], cost: Number(place[2]) || 0, category: Number(place[2]) > 0 ? '体验' : '景点', duration_minutes: 90};
-    });
-    const meals = [
-      {meal_type:'早餐', time:'07:30', place:`${city}住处附近早餐铺`, description:'当地早餐，费用为全员规划估算', cost:Math.round(22 * per)},
-      {meal_type:'午餐', time:'12:00', place:`${city}当地风味小馆`, description:'午餐规划估算，具体门店与营业时间待核对', cost:Math.round(65 * per)},
-      {meal_type:'晚餐', time:'18:30', place:`${city}特色小吃街`, description:'晚餐规划估算，具体门店与营业时间待核对', cost:Math.round(85 * per)}
-    ];
-    const travel_legs = [];
-    if (parsed.origin !== city) {
-      if (i === 0) travel_legs.push({phase:'去程', mode:'高铁 / 航班', from:parsed.origin, to:city, description:'建议预留半天抵达；实际班次、票价与时长待查询', cost:travelCost, duration_minutes:240});
-      if (last) travel_legs.push({phase:'返程', mode:'高铁 / 航班', from:city, to:parsed.origin, description:'建议预留去车站或机场的时间；实际班次与票价待查询', cost:travelCost, duration_minutes:240});
-    }
-    days.push({day:i + 1, title: i === 0 ? `抵达${city} · 初见城市` : last ? `${city}收尾 · 准备返程` : `${city}慢游 · 第 ${i + 1} 天`, transport_cost:36 * per, transport_plan:'公共交通 + 步行（演示估算）', activities, meals, lodging: last ? null : {name:`${city}市中心地铁口附近经济型酒店`, area:'市中心 / 地铁站周边', description:'区域与类型建议，具体房源和房价待查询', cost:lodgingCost}, travel_legs});
-  }
-  // keep a rough local sample inside the user's budget (it is only a demo, still mathematically consistent)
-  let total = days.reduce((sum, day) => sum + dayTotal(day), 0);
-  if (total > parsed.budget) {
-    const factor = (parsed.budget * 0.94) / total;
-    for (const day of days) {
-      day.transport_cost = Math.floor(day.transport_cost * factor);
-      for (const item of day.activities) item.cost = Math.floor(item.cost * factor);
-      for (const meal of day.meals) meal.cost = Math.floor(meal.cost * factor);
-      if (day.lodging) day.lodging.cost = Math.floor(day.lodging.cost * factor);
-      for (const leg of day.travel_legs) leg.cost = Math.floor(leg.cost * factor);
-    }
-    total = days.reduce((sum, day) => sum + dayTotal(day), 0);
-    if (total <= 0) { days[0].transport_cost += 1; total = 1; }
-  }
-  const trip = {id:crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), origin:parsed.origin, destination:city, start_date:parsed.start_date, end_date:parsed.end_date, duration:parsed.days, party_size:per, budget:parsed.budget, preferences:parsed.preferences, custom_requirements:parsed.custom_requirements, source:'demo', complete_plan:true, previous:null, protected_days:[], keep_cost:false, conversation:[], days, estimated_total:total, data_note:`演示模式：这是一份本地规则生成的${city}示例行程，未调用大模型；景点、餐饮、住宿与交通金额均为${per}人规划估算，出行前请核对。`, demo:true};
-  trip.checks = demoChecks(trip);
-  return trip;
-}
-function tripFromSample(parsed, sample) {
-  if (!sample) return null;
-  if (parsed.destination !== '成都' || parsed.origin !== '上海' || parsed.days !== 3 || parsed.partySize !== 2 || parsed.budget < 4230) return null;
-  const trip = copy(sample);
-  trip.id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
-  trip.origin = parsed.origin; trip.destination = parsed.destination;
-  trip.start_date = parsed.start_date; trip.end_date = parsed.end_date;
-  trip.duration = parsed.days; trip.party_size = parsed.partySize; trip.budget = parsed.budget;
-  trip.preferences = parsed.preferences; trip.custom_requirements = parsed.custom_requirements;
-  trip.source = 'demo'; trip.complete_plan = true; trip.previous = null; trip.protected_days = []; trip.keep_cost = false; trip.conversation = [];
-  trip.estimated_total = totalCost(trip);
-  trip.data_note = '演示样例：未调用大模型；景点、餐饮、住宿与交通金额均为 2 人规划估算，出行前请核对。';
-  trip.checks = demoChecks(trip);
-  return trip;
-}
-
-/* ------------------------------------------------------------------ result rendering */
 function budgetDonutHtml(trip) {
   const cats = costCategories(trip);
   const total = Math.max(1, Object.values(cats).reduce((a,b) => a + b, 0));
@@ -363,7 +282,7 @@ function activityRows(day, destination) {
       <div class="activity-body">
         <div class="activity-title"><h4>${esc(item.place)}</h4><span class="activity-price">${money(item.cost || 0)}</span></div>
         <p>${esc(item.description || '')}</p>
-        <div class="activity-meta"><span class="chip">${esc(item.category || '体验')}</span><span>约 ${esc(item.duration_minutes ?? '—')} 分钟</span><a class="place-link" target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/search?query=${query}">地图 ↗</a></div>
+        <div class="activity-meta"><span class="chip">${esc(item.category || '体验')}</span><span>约 ${esc(item.duration_minutes ?? '—')} 分钟</span>${item.kind === 'free_time' ? '' : `<a class="place-link" target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/search?query=${query}">地图 ↗</a>`}</div>
       </div>
     </div>`;
   }).join('');
@@ -391,6 +310,7 @@ function renderDay() {
     <div class="timeline">${activityRows(day, trip.destination)}</div>
     ${essentialsHtml(day)}
   `;
+  TripFacts.mount($('day-content'), trip, day, apiPost);
   document.querySelectorAll('.day-tab').forEach((tab, idx) => tab.classList.toggle('active', idx === state.dayIndex));
 }
 function renderParsed(parsed) {
@@ -417,7 +337,7 @@ function renderResult(trip, parsed) {
         <h2>${esc(trip.origin)} <span class="arrow">→</span> ${esc(trip.destination)}</h2>
         <div class="result-meta"><span>${esc(dateText)}</span><span class="meta-dot"></span><span>${esc(trip.party_size)} 人</span>${prefText ? `<span class="meta-dot"></span><span>${esc(prefText)}</span>` : ''}</div>
       </div>
-      <span class="source-badge ${state.demo ? 'demo' : 'live'}"><i></i>${state.demo ? '演示样例 · 未调用大模型' : 'DeepSeek 实时生成'}</span>
+      <span class="source-badge ${state.demo ? 'demo' : 'live'}"><i></i>${state.demo ? '演示样例 · 未调用大模型' : 'DeepSeek 生成 · 事实另核验'}</span>
     </header>
     ${notice}
     <p class="summary-line">${esc(trip.summary || '')}</p>
@@ -432,7 +352,7 @@ function renderResult(trip, parsed) {
       <section class="itinerary-panel card">
         <div class="day-tabs" role="tablist" aria-label="按天查看行程">${dayTabs}</div>
         <div id="day-content"></div>
-        <p class="trip-footnote">行程为 AI / 本地规则生成的规划参考；开放时间、票价、班次与房源均未实时核验。点击活动后的“地图 ↗”可跳转 OpenStreetMap 搜索地点。</p>
+        <p class="trip-footnote">行程为规划参考；部分票价有官方依据，详见来源面板。班次、房源及临时营业情况待核实，地图搜索用于进一步核对。</p>
       </section>
       <aside class="side-panel">
         <section class="card"><h3><span class="mini-ico">¥</span>钱花在哪里</h3>${budgetDonutHtml(trip)}</section>
@@ -478,7 +398,7 @@ function tripMarkdown(trip) {
     lines.push('', `市内交通：${day.transport_plan}（${money(day.transport_cost)}）`);
     for (const leg of day.travel_legs || []) lines.push(`- ${leg.phase}：${leg.from} → ${leg.to} · ${leg.mode}（${money(leg.cost)}，约 ${leg.duration_minutes} 分钟）`);
   }
-  return lines.join('\n');
+  return lines.join('\n') + TripFacts.markdown(trip);
 }
 function saveToWorkbench(trip) {
   try {
@@ -515,8 +435,10 @@ function handleAction(action) {
 
 /* ------------------------------------------------------------------ generate flow */
 function showError(message) {
+  $('workspace').hidden = false;
   $('error-banner').hidden = false;
   $('error-banner').innerHTML = `<strong>还差一点点</strong>${esc(message)}`;
+  $('error-banner').scrollIntoView({behavior:'smooth', block:'center'});
 }
 function clearError() { $('error-banner').hidden = true; $('error-banner').textContent = ''; }
 function validateParsed(parsed) {
@@ -540,22 +462,17 @@ async function runWish(rawText) {
   setLoading(true);
   startProgress();
   $('workspace').scrollIntoView({behavior:'smooth', block:'start'});
-  let trip = null;
-  let failure = '';
-  if (state.health) {
-    try {
-      const result = await apiPost('/api/trips/generate', {origin:parsed.origin, destination:parsed.destination, start_date:parsed.start_date, end_date:parsed.end_date, duration:parsed.days, party_size:parsed.partySize, budget:parsed.budget, preferences:parsed.preferences, custom_requirements:parsed.custom_requirements});
-      trip = {id:(crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), origin:parsed.origin, destination:parsed.destination, start_date:parsed.start_date, end_date:parsed.end_date, duration:parsed.days, party_size:parsed.partySize, budget:parsed.budget, preferences:parsed.preferences, custom_requirements:parsed.custom_requirements, source:'deepseek', previous:null, days:result.days, complete_plan:true, protected_days:[], keep_cost:false, conversation:[], checks:result.checks, model:result.model, data_note:`DeepSeek 规划参考：${String(result.summary || '').replace(/[。！？!?.]+$/u, '')}。景点、餐饮、住宿与交通均为 ${parsed.partySize} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`, summary:result.summary || ''};
-      trip.estimated_total = totalCost(trip);
-      state.demo = false;
-    } catch (err) { failure = err.message || String(err); }
-  }
-  if (!trip) {
-    const sample = await loadSample();
-    trip = tripFromSample(parsed, sample) || buildLocalTrip(parsed);
-    state.demo = true;
-    state.demoReason = state.health ? `大模型调用失败：${failure || '未知错误'}。先展示本地演示样例，配置正确的密钥后重试即可。` : '还未连接大模型；当前用本地示例数据展示完整界面。配置 DeepSeek 密钥后，同一句话会由真实模型生成。';
-    state.trip = trip;
+  let trip;
+  try {
+    const payload = {origin:parsed.origin, destination:parsed.destination, start_date:parsed.start_date, end_date:parsed.end_date, duration:parsed.days, party_size:parsed.partySize, budget:parsed.budget, preferences:parsed.preferences, custom_requirements:parsed.custom_requirements};
+    const result = await TripFacts.request(apiPost, state.health ? '/api/trips/generate' : '/api/trips/example', payload);
+    state.demo = !state.health;
+    state.demoReason = state.demo ? '未调用大模型；展示有来源的候选地点与预算示例，不查询房源或班次。' : '';
+    trip = {...payload, ...result, id:(crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), source:state.demo ? 'demo' : 'deepseek', previous:null, complete_plan:true, protected_days:[], keep_cost:false, conversation:[], data_note:result.data_note || '地点依据见来源面板；公布票价不代表余票，其余费用为估算。'};
+    trip.estimated_total = totalCost(trip);
+  } catch (error) {
+    stopProgress(); setLoading(false);
+    return showError(error.message || '生成失败，请修改需求后重试；没有用虚构地点补齐行程。');
   }
   stopProgress();
   setLoading(false);

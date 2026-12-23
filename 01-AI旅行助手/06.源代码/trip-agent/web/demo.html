@@ -8,6 +8,7 @@
   <title>Trip Agent · 一句话旅行 Demo</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo.css?v=2">
+<link rel="stylesheet" href="/facts-ui.css?v=1">
 </head>
 <body>
   <a class="skip-link" href="#wish">跳到输入框</a>
@@ -74,12 +75,11 @@
         <div class="examples" id="examples" aria-label="示例输入">
           <span class="examples-label">不会写？点一个试试</span>
           <button type="button" data-wish="我想从上海去成都玩3天，2个人，预算5000，不想早起，喜欢美食和 Citywalk">上海 → 成都 · 3天 · 5000</button>
-          <button type="button" data-wish="从上海去杭州玩2天，1个人，预算2500，慢节奏，喜欢自然风光">上海 → 杭州 · 2天 · 2500</button>
-          <button type="button" data-wish="从上海去北京玩4天，2个人，预算10000，带爸妈，每天最多3个景点">北京 · 4天 · 带爸妈</button>
-          <button type="button" data-wish="从上海去西安玩3天，2个人，预算6000，美食优先，喜欢博物馆">西安 · 3天 · 美食 + 博物馆</button>
+          <button type="button" data-wish="从高密出发，在高密玩2天，1个人，预算2000，喜欢文化，慢节奏">高密 · 2天 · 文化慢游</button>
+          <button type="button" data-wish="从高密出发，在高密玩10天，1个人，预算10000，慢节奏">高密 · 10天 · 覆盖检查</button>
         </div>
       </div>
-      <p class="hero-footnote">演示模式无需密钥：未配置大模型时展示本地样例；配置 <code>TRIP_AGENT_KEY_FILE</code> 后，同一句话会由真实 DeepSeek 生成。</p>
+      <p class="hero-footnote">无需密钥可查看成都、高密的有来源示例；其他城市需补充地点数据源。配置 <code>TRIP_AGENT_KEY_FILE</code> 后，同一句话会由真实 DeepSeek 生成。</p>
     </section>
 
     <section class="workspace" id="workspace" hidden aria-live="polite">
@@ -96,10 +96,10 @@
 
   <footer class="site-footer">
     <span>Trip Agent · 一句话旅行 Demo · 课程项目</span>
-    <span>金额均为规划估算；票价、房价、开放时间与路线未实时核验，出行前请核对。</span>
+    <span>公布票价与核对时间见来源面板；房源、班次及其余费用仍为规划估算。</span>
   </footer>
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p style="color:#fff;text-align:center;padding:20px">这个演示需要启用 JavaScript。</p></noscript>
-  <script src="/demo.js?v=2" defer></script>
+  <script src="/facts-ui.js?v=1" defer></script><script src="/demo.js?v=3" defer></script>
 </body>
 </html>
