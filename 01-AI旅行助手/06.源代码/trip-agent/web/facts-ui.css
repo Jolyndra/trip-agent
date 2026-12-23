@@ -33,3 +33,11 @@
 .place-inline-intro{flex:1 1 260px;min-width:0}
 .place-inline-links{display:inline-flex;flex-wrap:wrap;gap:4px}
 .place-inline-links .facts-link{padding:1px 7px;font-size:11px}
+
+/* AMap place cards: real photos and rating chips (facts-ui v3). */
+.facts-photos{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:10px 0 6px}
+.facts-photos a{display:block;width:118px;height:78px;border-radius:10px;overflow:hidden;border:1px solid #dbe5f5;background:#eef4fc;line-height:0;flex:0 0 auto}
+.facts-photos img{width:118px;height:78px;object-fit:cover;display:block}
+.facts-photos a:hover{border-color:#7da7e0;box-shadow:0 2px 8px #2a5c9a26}
+.facts-photos small{flex:1 1 150px;color:#67778c;font-size:11px;line-height:1.55}
+@media(max-width:600px){.facts-photos a,.facts-photos img{width:96px;height:64px}}

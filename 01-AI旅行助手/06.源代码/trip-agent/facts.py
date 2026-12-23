@@ -9,6 +9,7 @@ import math
 import re
 import threading
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -76,22 +77,71 @@ def amap_places(city, provider):
             continue
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 90:
             continue
-        found.append(
-            {
-                "id": "amap:" + ident,
-                "name": name.strip(),
-                "aliases": [],
-                "source": "https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch",
-                "source_label": "高德地点检索（仅确认地点记录）",
-                "checked_at": now(),
-                "ticket": None,
-                "opening": "营业与预约状态待核实",
-                "amap_id": ident,
-            }
+        info = poi.get("business") if isinstance(poi.get("business"), dict) else {}
+        rating = geo.amount(info.get("rating"), 5)
+        hours = geo.short(info.get("opentime_week") or info.get("opentime_today"), 180)
+        address = geo.short(poi.get("address"), 140)
+        amap_type = geo.short(poi.get("type"), 120)
+        leaf_type = amap_type.split(";")[-1] if amap_type else ""
+        photo_list = geo.photos(poi.get("photos"))
+        tel = geo.short(info.get("tel"), 80)
+        source = (
+            f"https://www.amap.com/place/{ident}"
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ident)
+            else "https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch"
         )
-        location = geo.poi(poi, city, "sights", found[-1]["checked_at"])
+        opening = (
+            f"高德参考营业时间：{hours}；临时调整以景区/商户官方或现场为准"
+            if hours
+            else "高德未标注营业时间；请以官方或现场公告为准"
+        )
+        details = []
+        if leaf_type:
+            details.append(f"高德地图标注类型：{leaf_type}")
+        if rating is not None:
+            details.append(f"高德评分 {rating}/5")
+        if address:
+            details.append(f"地址：{address}")
+        if hours:
+            details.append(f"高德参考营业时间：{hours}")
+        if tel:
+            details.append(f"电话：{tel}")
+        summary = "；".join(details) + "。信息为高德地图地点记录，不代表实时价格、余票或库存。"
+        place = {
+            "id": "amap:" + ident,
+            "name": name.strip(),
+            "aliases": [],
+            "source": source,
+            "source_label": "高德地图地点记录（可点击核对）",
+            "checked_at": now(),
+            "ticket": None,
+            "opening": opening,
+            "amap_id": ident,
+            "summary": summary,
+            "summary_source": "amap_fields",
+            "fee_note": "高德地点记录未返回门票/房价；请以官方票务或现场为准",
+        }
+        if leaf_type:
+            place["category"] = leaf_type
+        if address:
+            place["address"] = address
+        if rating is not None:
+            place["rating"] = rating
+        if hours:
+            place["amap_hours"] = hours
+        if tel:
+            place["tel"] = tel
+        if amap_type:
+            place["amap_type"] = amap_type
+        if photo_list:
+            place["photos"] = photo_list
+        location = geo.poi(poi, city, "sights", place["checked_at"])
         if location:
-            found[-1]["amap"] = location
+            place["amap"] = location
+            place["map_url"] = "https://uri.amap.com/marker?" + urllib.parse.urlencode(
+                {"position": location["location"], "name": name.strip()}
+            )
+        found.append(place)
     if not found:
         return [], (provider.issue or "高德未返回可核对的市内地点") + "，仅使用人工地点库。"
     with _lock:
@@ -117,6 +167,9 @@ def context(city, days=None, policy="strict", *, provider=None, allow_world=True
                 for known in places:
                     if name in {canonical(n) for n in [known["name"], *known.get("aliases", [])]}:
                         known.setdefault("amap", location)
+                        for key in ("rating", "photos", "tel", "amap_type", "amap_hours", "map_url", "address"):
+                            if key in place and key not in known:
+                                known[key] = place[key]
                         break
         if name and name not in names and place["id"] not in ids:
             places.append(place)
@@ -348,9 +401,16 @@ def evidence(days, ctx, party, total):
                     "links": links,
                     "primary_url": links[0]["url"] if links else p["source"],
                     "summary": p.get("summary", ""),
+                    "summary_source": p.get("summary_source", ""),
                     "category": p.get("category", ""),
-                    "address": p.get("address", ""),
+                    "address": p.get("address") or (p.get("amap") or {}).get("address", ""),
                     "fee_note": p.get("fee_note", ""),
+                    "rating": p.get("rating")
+                    if p.get("rating") is not None
+                    else (p.get("amap") or {}).get("rating"),
+                    "photos": p.get("photos") or (p.get("amap") or {}).get("photos") or [],
+                    "tel": p.get("tel") or (p.get("amap") or {}).get("tel", ""),
+                    "amap_hours": p.get("amap_hours") or (p.get("amap") or {}).get("hours", ""),
                     "coordinate_status": "OpenStreetMap 地点坐标，位置供参考"
                     if p["id"].startswith("osm:")
                     else "已匹配高德地图坐标"

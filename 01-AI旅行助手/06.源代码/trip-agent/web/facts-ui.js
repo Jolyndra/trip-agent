@@ -52,6 +52,15 @@ window.TripFacts = (() => {
     return `<p><span class="facts-badge ${fresh ? 'verified' : 'pending'}">${fresh ? '官网公布票价' : '历史参考价 · 待复查'}</span> ¥${escape(ticket.unit_price)}/成人 × ${escape(record.party_size)}人 = ¥${escape(ticket.unit_price * record.party_size)} · 活动预算 ¥${escape(record.planned_cost)} ${!record.price_matches ? '（尚未匹配当前公布价）' : ''}<br>${link(ticket.url, '官方票务依据')} · ${escape(time(ticket.checked_at))}${fresh ? ` · 有效至 ${escape(time(ticket.expires_at))}` : ''}</p>`;
   }
 
+  function photosHtml(record) {
+    const shots = (record.photos || []).filter(safeUrl).slice(0, 3);
+    if (!shots.length) return '';
+    const target = safeUrl(record.primary_url || record.url) || '#';
+    return `<div class="facts-photos" aria-label="${escape(record.name || '地点')} 高德实景照片">${shots.map((url, index) =>
+      `<a href="${escape(target)}" target="_blank" rel="noopener noreferrer" title="打开高德地点页查看大图/来源"><img src="${escape(url)}" alt="${escape(record.name || '真实地点')} 实景照片 ${index + 1}" loading="lazy" decoding="async" referrerpolicy="no-referrer"></a>`
+    ).join('')}<small>高德地图地点实景照片，仅供参考</small></div>`;
+  }
+
   function panel(trip, day) {
     const evidence = trip.evidence;
     if (!evidence) return '<section class="facts-card"><h4>数据依据</h4><p>这份行程尚无逐项来源。手动编辑后需重新核对，旧行程不会自动获得“已核验”标记。</p></section>';
@@ -64,14 +73,15 @@ window.TripFacts = (() => {
       ${records.length ? records.map(record => {
         const fresh = isCurrent(record.ticket);
         return `<article class="facts-item"><div class="facts-item-head"><strong>${safeUrl(record.primary_url || record.url) ? `<a class="place-name-link" href="${escape(record.primary_url || record.url)}" target="_blank" rel="noopener noreferrer">${escape(record.name)} ↗</a>` : escape(record.name)}</strong><span class="facts-badge">${record.status === 'sourced' ? '地点有来源' : '地点待核实'}</span></div>
-          ${record.category || record.address ? `<p class="facts-sub">${escape(record.category || '真实地点')}${record.address ? ' · ' + escape(record.address) : ''}</p>` : ''}
+          ${record.summary_source !== 'amap_fields' && (record.category || record.address || record.rating) ? `<p class="facts-sub">${escape(record.category || '真实地点')}${record.address ? ' · ' + escape(record.address) : ''}${record.rating ? ` · 高德评分 ${escape(record.rating)}/5` : ''}${record.tel ? ` · 电话 ${escape(record.tel)}` : ''}</p>` : ''}
           ${record.summary ? `<p class="facts-summary">${escape(record.summary)}</p>` : ''}
+          ${photosHtml(record)}
           <div class="facts-links">${linkChips(record.links || [{label:record.source_label || '地点来源', url:record.url, kind:'source'}])}</div>
           <p class="facts-source-line">${link(record.url, record.source_label || '地点来源')} · 资料核对：${escape(time(record.checked_at))}</p>
           ${ticketHtml(record, fresh)}
           <p>${escape(record.opening || '')}${record.fee_note ? ' · ' + escape(record.fee_note) : ''}</p><small>${escape(record.coordinate_status || '')}</small></article>`;
       }).join('') : '<p>当天为自由安排，没有新增或虚构景点。</p>'}
-      <p class="facts-muted">${escape(evidence.notice)} 小红书链接用于站外搜索。地点简介来自人工清单、OSM 标签或 DBpedia。</p>
+      <p class="facts-muted">${escape(evidence.notice)} 小红书链接用于站外搜索。地点简介来自人工清单、OSM 标签、DBpedia 或高德地点字段（不含票价、余票和库存）。</p>
       <small>来源状态生成：${escape(time(evidence.checked_at))} · 官网票价缓存最多 6 小时。${escape(evidence.coverage_note)}</small><p data-facts-status role="status"></p></section>`;
   }
 
@@ -196,7 +206,7 @@ window.TripFacts = (() => {
     if (!trip.evidence) return '\n\n数据来源尚未逐项核验。'+extra;
     return '\n\n## 数据依据\n\n' + trip.evidence.notice + '\n\n' + trip.evidence.activities.map(r => {
       const links = (r.links || []).filter(l => safeUrl(l.url)).map(l => `[${l.label}](${l.url})`).join(' · ');
-      return `- 第${r.day}天 ${r.name}：[${r.source_label || '待核实'}](${r.url || ''}) ${r.summary || ''} ${links} · 资料核对 ${r.checked_at || '无'}；${r.ticket ? `成人参考票价 ¥${r.ticket.unit_price}，状态 ${isCurrent(r.ticket) ? '官网公布票价' : '历史参考价，待复查'}，核对 ${r.ticket.checked_at}` : '票价未核验'}`
+      return `- 第${r.day}天 ${r.name}：[${r.source_label || '待核实'}](${r.url || ''}) ${r.summary || ''}${r.rating ? ` 高德评分 ${r.rating}/5` : ''}${r.photos?.length ? ' 实景照片：' + r.photos.map((u, i) => `[照片${i + 1}](${u})`).join(' ') : ''} ${links} · 资料核对 ${r.checked_at || '无'}；${r.ticket ? `成人参考票价 ¥${r.ticket.unit_price}，状态 ${isCurrent(r.ticket) ? '官网公布票价' : '历史参考价，待复查'}，核对 ${r.ticket.checked_at}` : '票价未核验'}`
     }).join('\n') + extra;
   }
   return {request, mount, markdown, poi, fare, walks, walkText, fareText};

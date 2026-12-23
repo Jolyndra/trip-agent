@@ -6,6 +6,7 @@ import math
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 
 def coord(value):
@@ -50,6 +51,29 @@ def in_city(row, city):
     )
 
 
+def photos(rows, limit=3):
+    """Only keep safe AMap-hosted photo URLs; never echo arbitrary model URLs."""
+    if not isinstance(rows, list):
+        return []
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = short(row.get("url"), 320)
+        if url.startswith("http://"):
+            url = "https://" + url[7:]
+        if not url.startswith("https://"):
+            continue
+        host = (urlsplit(url).hostname or "").lower()
+        if not (host.endswith(".autonavi.com") or host == "autonavi.com" or host.endswith(".amap.com")):
+            continue
+        if url not in found:
+            found.append(url)
+        if len(found) >= limit:
+            break
+    return found
+
+
 def poi(row, city, role, checked_at):
     if not isinstance(row, dict) or not in_city(row, city):
         return None
@@ -70,6 +94,8 @@ def poi(row, city, role, checked_at):
         info = {}
     navi = row.get("navi")
     entrance = coord(navi.get("entr_location")) if isinstance(navi, dict) else None
+    hours = short(info.get("opentime_week") or info.get("opentime_today"), 180)
+    photo_list = photos(row.get("photos"))
     result = dict(
         id=ident,
         name=name,
@@ -81,12 +107,20 @@ def poi(row, city, role, checked_at):
         rating=amount(info.get("rating"), 5),
         checked_at=checked_at,
     )
+    if hours:
+        result["hours"] = hours
+    if photo_list:
+        result["photos"] = photo_list
+    if tel := short(info.get("tel"), 80):
+        result["tel"] = tel
+    if amap_type := short(row.get("type"), 120):
+        result["amap_type"] = amap_type
     if entrance and distance(location, entrance) < 500:
         result["entrance"] = entrance
     if role == "food":
         result.update(
             per_person=amount(info.get("cost"), 5000),
-            hours=short(info.get("opentime_week"), 180),
+            hours=hours,
             cuisine=short(info.get("keytag") or info.get("rectag"), 32),
             tag=" ".join(short(info.get(key), 80) for key in ("rectag", "keytag", "tag")),
         )

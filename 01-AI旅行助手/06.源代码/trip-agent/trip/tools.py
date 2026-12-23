@@ -307,17 +307,19 @@ class CityTools:
     def candidates(self):
         """One city-limited catalog query counts against the same six searches."""
         try:
-            return self._search("景点", "sights", limit=25)
+            return self._search(
+                "景点", "sights", limit=25, fields="business,photos,navi"
+            )
         except LOOKUP_ERROR:
             return []
 
-    def _search(self, keyword, role=None, *, limit=4):
+    def _search(self, keyword, role=None, *, limit=4, fields="business"):
         args = dict(
             keywords=text(keyword, 90, "关键词")[:80],
             region=self.city,
             city_limit="true",
             page_size=limit,
-            show_fields="business",
+            show_fields=fields,
         )
         if role:
             args["types"] = POI_TYPES[role]

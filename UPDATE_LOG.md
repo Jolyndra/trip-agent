@@ -18,6 +18,12 @@
 
 <!-- 在此下方添加实际更新记录，最新记录放在最前面。 -->
 
+### 2026-12-23｜lianjingfan4-cloud（AI 协助）｜高德 Key 真实联调：地点详情/评分/照片/链接落地并附授权申请指南
+- 更新：在最新 main（LangGraph 多智能体）基础上，用真实高德 Key 联通地点/地理编码/步行/静态底图/跨城参考路线；`CityTools.candidates()` 拉取 business+photos+navi；`trip/places.py` 安全解析 AMap 照片/营业时间/电话/类型；`facts.amap_places` 写入真实 AMap 地点页/高德定位/类型/评分/地址/电话/参考营业时间/照片与摘要并回填同名人工条目；`evidence` 与 `facts-ui`/Markdown 展示评分、电话、实景照片、高德来源与定位链接；新增 `tests/test_amap_cards.py` 3 项与《高德真实联调记录与外部授权API申请指南》。
+- 验证：`python -m unittest discover -s tests` **182 项通过**（基线 179 + 3）；真实 `POST /api/trips/generate` 上海→杭州 2 天 2 人 ¥3,000 返回 200 / 17.8 秒，真实 DeepSeek 8 次调用、`amap_usage={search:7, walk:6, cache_hits:2, geocode:2, transit:2}`，真实景点/酒店/餐厅/高铁参考价；`/api/trips/evidence` 与 `/api/map/day`（GCJ-02、静态底图、步行段）实跑通过；无头 Edge 验证真实行程来源面板：6 张高德实景图懒加载后 naturalWidth>0、AMap 地点/定位链接正确、无 JS 错误。未验证：真实可订票价/房态/库存、12306 实时余票、航班、付费第三方数据、高德配额上限。
+- 队友须知：高德 Key 只放仓库外 `%USERPROFILE%\.trip-agent\amap.key`（已限制 ACL，不入库）；现有 `secret("amap")`/`TRIP_AGENT_AMAP_KEY_FILE` 自动读取，无新增依赖。重启服务即可生效；`facts-ui` 资源版本升到 v5。
+- 遗留问题：高德景点 `business` 无门票价（仅评分/营业/电话等），跨城票价为参考非可售；小红书/携程/美团/飞猪授权接口尚未申请采购，申请方法已写入 14 目录指南；高德 QPS/配额上限需在控制台确认。
+
 ### 2026-12-23｜tpz12345｜更新 main 使用说明并离线验证 DeepSeek 适配
 - 更新：重写首页 README 的启动、免密钥演示、DeepSeek 密钥优先级、健康检查与测试说明，补充 LangGraph 流程图。隔离旧版密钥路径测试中的本机环境变量，保留全部断言。
 - 验证：179 项 Python、6 项 Node 和前端组件检查通过。在 Windows 启动 main，用模拟响应验证生成、修改、画像检索和异常处理，浏览器验证预览、撤销与跨页面保存。已检查 README 内部链接和流程图渲染。
