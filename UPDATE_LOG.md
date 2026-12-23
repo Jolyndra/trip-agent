@@ -18,6 +18,12 @@
 
 <!-- 在此下方添加实际更新记录，最新记录放在最前面。 -->
 
+### 2026-12-23｜lianjingfan4-cloud（AI 协助）｜修复桂林 7 天长行程候选不足导致重复景点审查失败；增强按需核验与整改反馈
+- 更新：`CityTools.candidates()` 支持分页去重，`facts.amap_places` 对 ≥5 天行程取两页高德候选（最多 50 个，缓存按页数区分）；`facts.prompt` 注入候选数量/天数/每日上限约束，明确不得重复或编造；`constraints.feedback` 对重复景点追加“保留首次、用未使用候选替换、不得只改别名”整改指令；`facts.amap_verify`/`verify_place` 放宽短真实名（≥3 字、更高德名包含）并取前 8 条，仍拒绝泛化词/虚构名；新增 3 项回归测试（共 **187 项通过**），指南补第 7 节。
+- 验证：`python -m unittest discover -s tests` 187 项通过；真实 `facts.context("桂林",7)` 返回 50 个去重高德候选（第二页含芦笛岩、大圩古镇、伏波山等），prompt 含“共7天/共50处/不得超过50项”；真实 `amap_verify("七星岩")` → 七星公园七星岩洞（alias 七星岩），`amap_verify("博物馆")` 拒绝；真实 `POST /api/trips/generate` 广州→桂林 7 天 2 人 ¥6,000 返回 **HTTP 200 / 34.8 秒**，真实 DeepSeek 8 次调用、`amap_usage={search:14, walk:13, cache_hits:1, geocode:2, transit:1}`，15 个活动全部唯一，不再报跨日期重复。
+- 队友须知：无新增依赖/环境变量；≥5 天行程会多消耗 1 次高德搜索候选额度（仍受每次运行搜索预算限制）；高德 Key 仍在仓库外。
+- 遗留问题：同一景区不同 AMap 子条目可能不同 ID（芦笛岩/芦笛景区），当前按真实 ID/规范名去重，后续可合并同景区父子条目；真实票价/库存/余票仍需授权数据。
+
 ### 2026-12-23｜lianjingfan4-cloud（AI 协助）｜修复阳朔等县级目的地高德候选被误杀，增加真实地点按需高德核验
 - 更新：`trip/places.py` 增加市/县/区后缀归一化（`阳朔` 接受高德 `adname=阳朔县`/`cityname=桂林市`），修复 `facts.amap_places` 过滤误删全部高德候选的根因；`CityTools.candidates()` 在空结果时最多尝试 `县/区/市` 后缀；`facts.resolve` 增加有来源约束的别名/根名匹配（`遇龙河竹筏（阳朔段）`→候选`遇龙河景区`，同时不再把虚构/无关博物馆名误配）；新增 `facts.amap_verify` + `CityTools.verify_place` + `Supervisor.verify_place → prepare_days → facts.ground` 按需高德核验，只有 AMap 名称精确/短前后缀包含才接受，并带入真实 AMap 来源/评分/照片/坐标；补充 2 项回归测试（共 **184 项通过**）与 14 目录指南第 6 节记录。
 - 验证：`python -m unittest discover -s tests` 184 项通过；真实 `facts.context("阳朔")` 返回 25 个高德真实候选（含遇龙河景区、阳朔西街、十里画廊、兴坪古镇等），`resolve("遇龙河竹筏（阳朔段）")` 通过；真实 `amap_verify("阳朔文化古迹山水园")` → `桂林阳朔文化古迹山水园` 并接受，伪造“阳朔天空之城玻璃栈道”仍拒绝；真实 `POST /api/trips/generate` 广州→阳朔 3 天 2 人 ¥3,000 返回 **HTTP 200 / 21.1 秒**（真实 DeepSeek 9 次调用，`amap_usage={search:8, walk:6, cache_hits:1, geocode:2}`），不再出现“两次规划均未通过审查”；旧 179 + 新增测试共 184 通过（HTTP 测试需在无并发本地服务/端口干扰时复跑，本次独立复跑通过）。

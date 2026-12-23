@@ -305,14 +305,27 @@ class CityTools:
             self._cache[cache_key] = result
             return result
 
-    def candidates(self):
+    def candidates(self, pages=1):
         """One city-limited catalog query counts against the same six searches."""
-        try:
-            return self._search(
-                "景点", "sights", limit=25, fields="business,photos,navi", region_fallback=True
-            )
-        except LOOKUP_ERROR:
-            return []
+        found, seen = [], set()
+        for page in range(1, max(1, min(int(pages), 3)) + 1):
+            try:
+                rows = self._search(
+                    "景点", "sights", limit=25, fields="business,photos,navi",
+                    region_fallback=True, page=page,
+                )
+            except LOOKUP_ERROR:
+                break
+            if not rows:
+                break
+            for row in rows:
+                ident = row.get("id") if isinstance(row, dict) else None
+                if isinstance(ident, str) and ident not in seen:
+                    seen.add(ident)
+                    found.append(row)
+            if len(rows) < 25:
+                break
+        return found
 
     def verify_place(self, name):
         """Look up a model-mentioned place on AMap; caller still checks the name closely."""
@@ -322,11 +335,11 @@ class CityTools:
         if len(keyword) < 2:
             return []
         try:
-            return self._search(keyword, "sights", limit=5, region_fallback=True)
+            return self._search(keyword, "sights", limit=8, region_fallback=True)
         except LOOKUP_ERROR:
             return []
 
-    def _search(self, keyword, role=None, *, limit=4, fields="business", region_fallback=False):
+    def _search(self, keyword, role=None, *, limit=4, fields="business", region_fallback=False, page=1):
         base = dict(
             keywords=text(keyword, 90, "关键词")[:80],
             city_limit="true",
@@ -335,6 +348,8 @@ class CityTools:
         )
         if role:
             base["types"] = POI_TYPES[role]
+        if page > 1:
+            base["page_num"] = page
         # AMap rejects bare county names such as 阳朔 for city-limited search
         # even though the same place works as 阳朔县. Try unambiguous suffixes
         # only when the plain city name returns no POIs; one resolved region is

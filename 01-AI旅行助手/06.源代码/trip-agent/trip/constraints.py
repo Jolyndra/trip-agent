@@ -267,6 +267,11 @@ def feedback(draft, state, issue):
                 )
         except (TypeError, KeyError, ValueError):
             pass
+    if "跨日期重复" in issue or "重复景点" in issue:
+        problems.append(
+            "全程每个景点只能出现一次：保留首次出现的当天，把后面重复的景点替换为候选库中尚未使用的其他地点；"
+            "不要只改别名、不要删到低于当天活动数要求，也不要编造新地点。"
+        )
     return "。".join(problems)[:650]
 
 

@@ -68,7 +68,7 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ### 高德真实数据补充（2026-12-23）
 
-县级目的地（如阳朔→高德 `adname=阳朔县`）通过 `places.admin_key` 归一化匹配；候选首查为空时会尝试 `县/区/市` 后缀。评审对首批 25 条之外的真实提及地点执行 `facts.amap_verify` 按需高德核验（精确或短前后缀包含才接受，虚构名称仍拒绝）；`遇龙河竹筏（阳朔段）` 这类由真实候选派生的子活动名可安全映射回候选规范名。
+县级目的地（如阳朔→高德 `adname=阳朔县`）通过 `places.admin_key` 归一化匹配；候选首查为空时会尝试 `县/区/市` 后缀。评审对首批 25 条之外的真实提及地点执行 `facts.amap_verify` 按需高德核验（精确或短前后缀包含才接受，虚构名称仍拒绝）；`遇龙河竹筏（阳朔段）` 这类由真实候选派生的子活动名可安全映射回候选规范名。 ≥5 天行程会取高德第二页候选（去重最多 50 个），`facts.prompt` 写明候选数/天数/每日上限；重复景点重试时反馈会要求用未使用候选替换。
 
 配置高德 Web 服务 Key 后，`CityTools.candidates()` 以 `show_fields=business,photos,navi` 获取真实景点候选；`trip/places.py` 仅保留 AMap 域名下的 https 图片（最多 3 张）。`facts.amap_places` 现在保留：真实高德地点页 `https://www.amap.com/place/{id}`、高德定位 `https://uri.amap.com/marker?...`、类型/评分/地址/电话/参考营业时间、实景照片和字段摘要；同名人工条目会补充这些信息但不覆盖人工来源、开放提示和票价快照。`evidence` 新增 `rating/photos/tel/amap_hours/summary_source`；`facts-ui` 在来源面板显示评分、电话、可点击实景照片和来源/定位链接，Markdown 导出同步带出。
 

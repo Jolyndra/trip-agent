@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import facts
-from trip import places, tools
+from trip import constraints, places, tools
 
 
 def amap_row(ident="B000A123", name="西湖风景名胜区", **extra):
@@ -160,6 +160,53 @@ class AmapCardTests(unittest.TestCase):
                                            "duration_minutes": 60, "cost": 0}]}],
                 ctx, 2, verify=lambda name: facts.amap_verify(ctx, city, name),
             )
+
+    def test_long_trip_fetches_second_amap_page_and_tells_planner_candidate_budget(self):
+        def rows(prefix, page):
+            return [
+                amap_row(ident=f"B{page}{index:03d}", name=f"测试景点{page}-{index}",
+                         adname="桂林市", cityname="桂林市",
+                         location=f"{110 + index / 1000:.3f},{25 + index / 1000:.3f}")
+                for index in range(25)
+            ]
+
+        def fake_get(kind, url, **params):
+            suffix = params.get("page_num", 1)
+            return {"status": "1", "pois": rows("p", suffix)}
+
+        with patch("trip.tools.secret", return_value="a" * 32), \
+                patch("trip.tools.amap_get", side_effect=fake_get) as fetch:
+            city = tools.CityTools("桂林", lambda *_: None)
+            ctx = facts.context("桂林", 7, provider=city)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(fetch.call_args_list[1].kwargs["page_num"], 2)
+        self.assertEqual(len(ctx["places"]), 50)
+        prompt = facts.prompt(ctx)
+        self.assertIn("共7天", prompt)
+        self.assertIn("共50处", prompt)
+        self.assertIn("不得超过50项", prompt)
+
+    def test_duplicate_retry_feedback_requires_replacing_with_unused_candidate(self):
+        draft = {"days": [{"day": n, "meals": []} for n in range(1, 4)]}
+        state = {"trip": {"duration": 3, "budget": 5000, "custom_requirements": ""}}
+        feedback = constraints.feedback(draft, state, "跨日期重复景点：桂林博物馆（第3天和第7天）")
+        self.assertIn("每个景点只能出现一次", feedback)
+        self.assertIn("替换为候选库中尚未使用的其他地点", feedback)
+
+    def test_short_real_place_can_verify_against_longer_amap_cave_name(self):
+        row = amap_row(ident="B0QIXING", name="七星公园七星岩洞", address="七星公园内", adname="七星区",
+                       cityname="桂林市", location="110.311587,25.275195",
+                       type="风景名胜;风景名胜相关;旅游景点", typecode="110200")
+        with patch("trip.tools.secret", return_value="a" * 32):
+            city = tools.CityTools("桂林", lambda *_: None)
+        ctx = {"city": "桂林", "places": [], "note": "", "policy": "strict"}
+        with patch.object(city, "verify_place", return_value=[row]):
+            added = facts.amap_verify(ctx, city, "七星岩")
+            self.assertEqual(added["name"], "七星公园七星岩洞")
+            self.assertIn("七星岩", added["aliases"])
+            self.assertEqual(facts.resolve(ctx, "七星岩")["id"], "amap:B0QIXING")
+            # Generic single words are never accepted as a verified attraction.
+            self.assertIsNone(facts.amap_verify(ctx, city, "博物馆"))
 
 
 if __name__ == "__main__":
