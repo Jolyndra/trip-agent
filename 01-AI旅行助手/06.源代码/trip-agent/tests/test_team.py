@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from trip import domain, tools
+from trip import domain, gateway, tools
 from trip.agents import Supervisor
 from trip.demo import Demo, sample
 from trip.gateway import BadAnswer, Gateway, GatewayError, secret
@@ -281,6 +281,8 @@ class ProviderTests(unittest.TestCase):
 
     def test_key_reading_and_repository_exclusion(self):
         with TemporaryDirectory() as folder, patch.dict(os.environ, {}):
+            # Exercise the legacy path without reading a developer's provider-specific key.
+            os.environ.pop(gateway.KEY_FILES[gateway.PROVIDER], None)
             path = Path(folder, "sample.key")
             os.environ["TRIP_AGENT_KEY_FILE"] = str(path)
             self.assertFalse(secret())
