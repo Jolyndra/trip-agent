@@ -107,9 +107,11 @@ function parseWish(rawText) {
   let budgetAssumed = true;
   const unit = {'万':10000,'w':10000,'W':10000,'千':1000,'k':1000,'K':1000};
   const budgetKeyword = text.match(/(?:总预算|预算|总花费|花费|费用)\D{0,8}?(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?/);
+  const budgetBefore = text.match(/(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?\s*(?:元|块)?\s*(?:的)?\s*(?:总)?(?:预算|花费|费用)/);
   const budgetUnit = text.match(/(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?\s*(?:元|块)(?:钱)?/);
   let rawBudget = 0;
   if (budgetKeyword) { rawBudget = parseFloat(budgetKeyword[1]) * (unit[budgetKeyword[2]] || 1); budgetAssumed = false; }
+  else if (budgetBefore) { rawBudget = parseFloat(budgetBefore[1]) * (unit[budgetBefore[2]] || 1); budgetAssumed = false; }
   else if (budgetUnit) { rawBudget = parseFloat(budgetUnit[1]) * (unit[budgetUnit[2]] || 1); budgetAssumed = false; }
   if (rawBudget) {
     if (/人均/.test(text)) rawBudget *= party;

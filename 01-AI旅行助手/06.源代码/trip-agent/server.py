@@ -29,6 +29,11 @@ MODEL_THINKING = os.environ.get("TRIP_AGENT_THINKING", "disabled").strip().lower
 if MODEL_THINKING not in ("enabled", "disabled"):
     MODEL_THINKING = "disabled"
 MEAL_MINUTES = 60
+BUDGET_TARGET_MIN_RATIO = 0.70
+BUDGET_TARGET_GOAL_RATIO = 0.85
+MAX_MODEL_ATTEMPTS = 3
+GENERIC_PLACE_PATTERN = re.compile(
+    r"城市中心|市中心|城市特色|特色街区|城市公园|城市街区|城市广场|当地博物馆|本地特色|当地特色|商业步行街")
 RATE_WINDOW = 60
 RATE_LIMITS = {"generate": 8, "revise": 12, "map": 30, "weather": 30}
 _calls: dict[tuple[str, str], list[float]] = {}
@@ -81,6 +86,44 @@ def clock_minutes(value: str) -> int:
     return int(value[:2]) * 60 + int(value[3:])
 
 
+MEAL_WINDOWS = {"早餐": (6 * 60, 10 * 60 + 30), "午餐": (10 * 60 + 30, 15 * 60 + 30),
+                "晚餐": (17 * 60, 22 * 60)}
+
+
+def repair_meal_conflicts(day: int, activities: list[dict], meals: list[dict],
+                          adjustments: list[dict] | None = None) -> list[dict]:
+    """Move a conflicting meal to the nearest free 60-minute slot in its usual window."""
+    occupied = [(clock_minutes(item["time"]), clock_minutes(item["time"]) + item["duration_minutes"])
+                for item in activities]
+    repaired: list[dict] = []
+    for meal in sorted(meals, key=lambda item: clock_minutes(item["time"])):
+        original = clock_minutes(meal["time"])
+        start, end = original, original + MEAL_MINUTES
+        if end > 24 * 60 or any(start < busy_end and busy_start < end for busy_start, busy_end in occupied):
+            low, high = MEAL_WINDOWS.get(meal["meal_type"], (6 * 60, 22 * 60))
+            candidates = [candidate for candidate in range(low, high + 1, 5)
+                          if candidate + MEAL_MINUTES <= 24 * 60
+                          and not any(candidate < busy_end and busy_start < candidate + MEAL_MINUTES
+                                      for busy_start, busy_end in occupied)]
+            if not candidates:
+                candidates = [candidate for candidate in range(6 * 60, 22 * 60 + 1, 5)
+                              if not any(candidate < busy_end and busy_start < candidate + MEAL_MINUTES
+                                         for busy_start, busy_end in occupied)]
+            if not candidates:
+                raise ValueError(f"第 {day} 天找不到可用餐的 60 分钟空档：{meal['meal_type']}")
+            chosen = min(candidates, key=lambda value: (abs(value - original), value))
+            if chosen != original:
+                new_time = f"{chosen // 60:02d}:{chosen % 60:02d}"
+                if adjustments is not None:
+                    adjustments.append({"day": day, "meal_type": meal["meal_type"],
+                                        "from": meal["time"], "to": new_time})
+                meal["time"] = new_time
+                start, end = chosen, chosen + MEAL_MINUTES
+        occupied.append((start, end))
+        repaired.append(meal)
+    return repaired
+
+
 def trip_dates(start_raw: object, end_raw: object, allow_past: bool = False) -> tuple[str, str, int]:
     start_text = text(start_raw, 10, "出发日期")
     end_text = text(end_raw, 10, "结束日期")
@@ -99,7 +142,8 @@ def trip_dates(start_raw: object, end_raw: object, allow_past: bool = False) -> 
     return start_text, end_text, duration
 
 
-def clean_day(raw: object, expected: int, complete: bool = False, overnight: bool = False) -> dict:
+def clean_day(raw: object, expected: int, complete: bool = False, overnight: bool = False,
+              repair: bool = False, adjustments: list[dict] | None = None) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("行程日期格式不正确")
     day = integer(raw.get("day"), expected, expected, "日期")
@@ -156,20 +200,23 @@ def clean_day(raw: object, expected: int, complete: bool = False, overnight: boo
             "cost": integer(meal.get("cost"), 0, 20_000, "餐饮费用")})
     if len({m["meal_type"] for m in clean_meals}) != len(clean_meals):
         raise ValueError(f"第 {day} 天有重复餐别")
-    for meal in clean_meals:
-        if clock_minutes(meal["time"]) + MEAL_MINUTES > 24 * 60:
-            raise ValueError(f"第 {day} 天用餐时间过晚，跨越午夜：{meal['meal_type']}")
-    ordered_meals = sorted(clean_meals, key=lambda m: clock_minutes(m["time"]))
-    for earlier, later in zip(ordered_meals, ordered_meals[1:]):
-        if clock_minutes(earlier["time"]) + MEAL_MINUTES > clock_minutes(later["time"]):
-            raise ValueError(f"第 {day} 天用餐时间冲突：{earlier['meal_type']} 与 {later['meal_type']}")
-    for activity in cleaned:
-        activity_start = clock_minutes(activity["time"])
-        activity_end = activity_start + activity["duration_minutes"]
+    if repair:
+        clean_meals = repair_meal_conflicts(day, cleaned, clean_meals, adjustments)
+    else:
         for meal in clean_meals:
-            meal_start = clock_minutes(meal["time"])
-            if activity_start < meal_start + MEAL_MINUTES and meal_start < activity_end:
-                raise ValueError(f"第 {day} 天活动「{activity['place']}」与{meal['meal_type']}时间冲突")
+            if clock_minutes(meal["time"]) + MEAL_MINUTES > 24 * 60:
+                raise ValueError(f"第 {day} 天用餐时间过晚，跨越午夜：{meal['meal_type']}")
+        ordered_meals = sorted(clean_meals, key=lambda m: clock_minutes(m["time"]))
+        for earlier, later in zip(ordered_meals, ordered_meals[1:]):
+            if clock_minutes(earlier["time"]) + MEAL_MINUTES > clock_minutes(later["time"]):
+                raise ValueError(f"第 {day} 天用餐时间冲突：{earlier['meal_type']} 与 {later['meal_type']}")
+        for activity in cleaned:
+            activity_start = clock_minutes(activity["time"])
+            activity_end = activity_start + activity["duration_minutes"]
+            for meal in clean_meals:
+                meal_start = clock_minutes(meal["time"])
+                if activity_start < meal_start + MEAL_MINUTES and meal_start < activity_end:
+                    raise ValueError(f"第 {day} 天活动「{activity['place']}」与{meal['meal_type']}时间冲突")
     lodging = raw.get("lodging")
     if lodging is not None:
         if not isinstance(lodging, dict):
@@ -248,10 +295,49 @@ def check_travel_legs(days: list[dict], origin: str, destination: str, duration:
                 raise ValueError(f"第 {n} 天交通阶段应为去程或返程")
 
 
+def check_place_quality(days: list[dict], destination: str) -> None:
+    """Reject placeholder sight names and repeated activities across days."""
+    seen: dict[str, int] = {}
+    for day in days:
+        for activity in day["activities"]:
+            place = activity["place"].strip()
+            if GENERIC_PLACE_PATTERN.search(place):
+                raise ValueError(
+                    f"第 {day['day']} 天活动地点「{place}」是泛化占位名称，必须换成具体、真实可核验的景点或街区名")
+            key = re.sub(r"\s+", "", place).casefold()
+            if key in seen and seen[key] != day["day"]:
+                raise ValueError(
+                    f"活动地点「{place}」在第 {seen[key]} 天和第 {day['day']} 天重复，"
+                    "多日行程不能靠重复同一地点凑天数")
+            seen[key] = day["day"]
+
+
+def budget_target(budget: int) -> tuple[int, int]:
+    """The planning target is a spending band, not an irrelevant ceiling."""
+    return max(1, round(budget * BUDGET_TARGET_MIN_RATIO)), budget
+
+
+def cost_breakdown(days: list[dict]) -> dict[str, int]:
+    result = {"activities": 0, "meals": 0, "lodging": 0, "transport": 0}
+    for day in days:
+        result["activities"] += sum(item["cost"] for item in day["activities"])
+        result["meals"] += sum(meal["cost"] for meal in day.get("meals", []))
+        result["lodging"] += (day.get("lodging") or {}).get("cost", 0)
+        result["transport"] += day["transport_cost"] + sum(leg["cost"] for leg in day.get("travel_legs", []))
+    return result
+
+
+def budget_guideline(budget: int) -> dict[str, int]:
+    goal = round(budget * BUDGET_TARGET_GOAL_RATIO)
+    return {"goal": goal, "transport": round(goal * 0.25), "lodging": round(goal * 0.35),
+            "meals": round(goal * 0.20), "activities": round(goal * 0.20)}
+
+
 def build_check_items(days: list[dict], budget: int, estimated: int, *, origin: str, destination: str,
                       duration: int, complete_plan: bool = True, protected: set[int] | None = None,
                       changed_days: list[int] | None = None, keep_cost: bool = False,
-                      previous_cost: int | None = None) -> list[dict]:
+                      previous_cost: int | None = None,
+                      meal_adjustments: list[dict] | None = None) -> list[dict]:
     """Human-readable, structured validation results shown before a revision is applied."""
     items: list[dict] = []
     if protected is not None:
@@ -267,11 +353,24 @@ def build_check_items(days: list[dict], budget: int, estimated: int, *, origin: 
             {"id": "travel_legs", "label": "往返交通方向与日期正确", "status": "passed",
              "detail": (f"去程 {origin}→{destination} 在第 1 天；返程 {destination}→{origin} 在第 {duration} 天" if origin != destination else "同城旅行，无跨城去返程要求")},
         ])
+    if meal_adjustments:
+        items.append({"id": "meal_repair", "label": "系统自动微调用餐时间，避开活动时段", "status": "warning",
+                      "detail": "；".join(f"第 {item['day']} 天{item['meal_type']} {item['from']}→{item['to']}"
+                                         for item in meal_adjustments)})
     budget_detail = f"估算 ¥{estimated} ≤ 预算 ¥{budget}"
     if keep_cost and previous_cost is not None:
         budget_detail += f"；且不高于调整前 ¥{previous_cost}"
     items.append({"id": "budget", "label": "总费用估算不超过全程预算" + ("且未增加" if keep_cost else ""),
                   "status": "passed", "detail": budget_detail})
+    target_min, target_max = budget_target(budget)
+    target_goal = budget_guideline(budget)["goal"]
+    target_ok = target_min <= estimated <= target_max
+    target_detail = (f"估算 ¥{estimated}，占预算 {estimated / budget * 100:.1f}%；"
+                     f"消费目标区间 ¥{target_min}–¥{target_max}，建议约 ¥{target_goal}")
+    if not target_ok:
+        target_detail += "。当前低于目标下限；未达成消费目标，可能是可选消费不足或方案档位偏低。"
+    items.append({"id": "budget_target", "label": "预算使用落在消费目标区间（70%–100%）",
+                  "status": "passed" if target_ok else "warning", "detail": target_detail})
     items.append({"id": "price_verification", "label": "实时票价、房价与开放时间核验", "status": "unverified",
                   "detail": "未接入实时余票、房源和车票售价；部分景点公布票价可查来源面板，临时营业与其余费用仍需核实。"})
     return items
@@ -289,6 +388,8 @@ SYSTEM = """你是中文旅行行程规划助手。只输出一个有效 JSON �
 所有 cost 都是人民币全体旅客合计粗略估算，必须包含景点活动、每日餐饮、住宿、市内交通和往返交通，且不能重复计算。
 活动 cost 只含门票或体验，不含餐饮；meals 中单列用餐。住宿安排在每个过夜日，返程日 lodging 为 null。travel_legs 用于跨城去程和返程，若出发地与目的地相同可为空。
 每天安排 1–4 项活动和 1–3 餐，地点尽量真实且相近。活动之间、活动与用餐之间不得重叠（每餐按 60 分钟预留），活动不得跨越午夜。
+每天路线必须有具体、可定位、真实存在的景点或街区名称；严禁用“城市中心公园、市中心街区、城市特色街区、城市公园、当地博物馆、商业步行街”等任何城市都能套用的泛化占位名称，也不能把城市名和“市中心/特色街区/城市公园”拼成假地名。
+不同日期不得重复同一个地点；不要靠重复景点、重复街区或相同套路凑天数。若真实可写的地点不多，宁可每天少安排活动、把节奏放慢，也不能编造或写空泛地点。description 要写清这个地点的具体看点，不写“感受城市氛围/体验当地生活/逛逛特色街区”这类套话。
 去程和返程的 from/to 必须与用户给定的出发地、目的地一致，且分别只安排在第 1 天和最后一天。"""
 
 
@@ -365,9 +466,16 @@ def generate(data: dict) -> dict:
     custom_requirements = text(data.get("custom_requirements", ""), 300, "自定义要求", required=False)
     ctx = facts.context(destination, duration, data.get("sparse_policy", "strict"))
     facts.warm_tickets(ctx)
+    target_min, target_max = budget_target(budget)
+    guide = budget_guideline(budget)
     prompt = (f"请为从{origin}出发、前往{destination}、{start_date}至{end_date}共{duration}天、{party_size}人、"
               f"全员总预算人民币{budget}元、偏好{preferences or '随心探索'}生成完整旅行计划。额外要求：{custom_requirements or '无'}。"
-              "预算是所有人全程费用上限，必须同时覆盖景点活动、每日餐饮、住宿、市内交通、往返交通。"
+              f"预算是 {party_size} 人全程总费用目标：所有分项估算之和必须落在 {target_min}–{target_max} 元，不能只花一小部分，更不能超过 {budget} 元。"
+              f"首选把总估算安排在约 {guide['goal']} 元（预算的 85%）；建议分项目标：交通约 {guide['transport']} 元、住宿约 {guide['lodging']} 元、餐饮约 {guide['meals']} 元、景点与付费体验约 {guide['activities']} 元。"
+              "必须同时覆盖景点活动、每日餐饮、住宿、市内交通、往返交通。"
+              "预算较高时，不要习惯性选经济型：必须选择与预算档位相称的高端住宿（高档酒店/套房）、更优质交通（商务/头等舱或专车）、特色餐饮和付费展览/演出/深度体验/包车等，逐类核对分项目标并把各大类预算用足；"
+              "如果初版总估算低于目标下限，请在输出前自行升级还不够的类别，不要直接返回低花费方案；"
+              "不得把普通方案虚标高价、重复计费或编造不存在的收费。若该目的地没有足够合理的消费选项，也不能靠水景点凑数。"
               "只输出 JSON，结构如下："
               '{"days":[{"day":1,"title":"...","transport_cost":60,"transport_plan":"地铁与步行，费用为全员估算",'
               '"activities":[{"time":"09:30","place":"...","description":"...","cost":0,"category":"景点","duration_minutes":90}],'
@@ -385,7 +493,7 @@ def generate(data: dict) -> dict:
               "summary 只概括路线与节奏，不要写总花费或分项金额，避免文字与结构化费用不一致。")
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt + facts.prompt(ctx)}]
     deadline = time.monotonic() + MODEL_BUDGET
-    for attempt in range(2):
+    for attempt in range(MAX_MODEL_ATTEMPTS):
         remaining = deadline - time.monotonic()
         if remaining < 2:
             raise RuntimeError("DeepSeek 生成超时，请稍后重试")
@@ -394,12 +502,25 @@ def generate(data: dict) -> dict:
             raw_days = result.get("days")
             if not isinstance(raw_days, list) or len(raw_days) != duration:
                 raise ValueError("返回的日期数量与请求不符")
-            days = [clean_day(facts.normalize_free_day(raw, ctx), n, complete=True, overnight=n < duration) for n, raw in enumerate(raw_days, 1)]
+            adjustments: list[dict] = []
+            days = [clean_day(facts.normalize_free_day(raw, ctx), n, complete=True, overnight=n < duration,
+                              repair=True, adjustments=adjustments) for n, raw in enumerate(raw_days, 1)]
             facts.ground(days, ctx, party_size, start_date)
+            check_place_quality(days, destination)
             check_travel_legs(days, origin, destination, duration)
             checks = check_budget(days, budget)
+            if checks["estimated_cost"] < target_min and attempt < MAX_MODEL_ATTEMPTS - 1:
+                parts = cost_breakdown(days)
+                guide = budget_guideline(budget)
+                raise ValueError(
+                    f"行程总估算 {checks['estimated_cost']} 元低于消费目标区间 {target_min}–{target_max} 元（预算的70%–100%）。"
+                    f"当前分项与建议目标：景点体验 {parts['activities']}/{guide['activities']}、餐饮 {parts['meals']}/{guide['meals']}、"
+                    f"住宿 {parts['lodging']}/{guide['lodging']}、交通 {parts['transport']}/{guide['transport']} 元。"
+                    f"请首选总估算约 {guide['goal']} 元并至少达到 {target_min} 元；对不足的大类逐项升级：住宿改更高档酒店套房、交通改头等舱/全程专车或包车、"
+                    "餐饮增加高端餐厅/私厨、体验增加付费深度讲解/演出/VIP等，直到分项合计进入目标区间再重新输出完整 JSON。"
+                    "不得虚标普通项目或编造不存在的收费，也不能用泛化/重复景点凑数")
             checks["items"] = build_check_items(days, budget, checks["estimated_cost"], origin=origin,
-                destination=destination, duration=duration, complete_plan=True)
+                destination=destination, duration=duration, complete_plan=True, meal_adjustments=adjustments)
             summary = text(result.get("summary", "已根据偏好生成行程"), 160, "规划说明")
             validate_summary_total(summary, checks["estimated_cost"])
             checks["items"].append({"id": "place_evidence", "label": "地点来源与跨日去重", "status": "passed", "detail": "活动已匹配候选库，整段行程无重复景点；营业和库存需另行核实"})
@@ -408,13 +529,13 @@ def generate(data: dict) -> dict:
         except ModelFatal:
             raise
         except ModelRetryable as error:
-            if attempt:
+            if attempt == MAX_MODEL_ATTEMPTS - 1:
                 raise
             messages.append({"role": "user", "content": "上一次响应未成功解析或连接中断。请重新输出完整、有效的 JSON，包含 days 与 summary。"})
         except ValueError as error:
-            if attempt:
+            if attempt == MAX_MODEL_ATTEMPTS - 1:
                 raise RuntimeError(f"AI 行程未通过约束检查：{error}") from error
-            messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请重新输出完整 JSON，补齐每日餐饮、过夜住宿、往返交通、检查时间与往返方向并修正预算。"})
+            messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请重新输出完整 JSON，补齐每日餐饮、过夜住宿、往返交通，修正时间/路线/泛化或重复地点并按要求安排预算。"})
     raise RuntimeError("DeepSeek 生成失败，请稍后重试")
 
 
@@ -504,6 +625,7 @@ def revise(data: dict) -> dict:
               "请尽量保持原地点、预算和其余日期不变，遵守用户明确的保留条件。"
               f"所有费用均是 {party_size} 人合计估算，必须包含景点活动、餐饮、住宿、市内及往返交通；不得声称是实时价格。"
               "每日活动与用餐时间不得重叠（每餐按 60 分钟预留），活动不得跨午夜；去程与返程的 from/to 必须与出发地、目的地一致。"
+              "保留原行程中具体真实的地点，禁止把具体景点改成“城市中心公园/市中心街区/特色街区/当地博物馆”等泛化占位名称；改动后的地点也不能与其他天重复。"
               "每个 updates 项必须包含该日期完整的 activities、meals、lodging、transport_cost、transport_plan、travel_legs，保留未要求变更的细节。"
               "只输出 JSON："
               '{"updates":[{"day":2,"title":"...","transport_cost":30,"transport_plan":"地铁与步行",'
@@ -513,7 +635,7 @@ def revise(data: dict) -> dict:
               "现有行程 JSON：" + json.dumps(days, ensure_ascii=False) + facts.prompt(ctx))
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
     deadline = time.monotonic() + MODEL_BUDGET
-    for attempt in range(2):
+    for attempt in range(MAX_MODEL_ATTEMPTS):
         remaining = deadline - time.monotonic()
         if remaining < 2:
             raise RuntimeError("DeepSeek 调整超时，请稍后重试")
@@ -524,15 +646,18 @@ def revise(data: dict) -> dict:
                 raise ValueError("没有返回可用的行程修改")
             patched = list(days)
             touched: set[int] = set()
+            adjustments: list[dict] = []
             for raw in updates:
                 if not isinstance(raw, dict) or isinstance(raw.get("day"), bool) or not isinstance(raw.get("day"), int):
                     raise ValueError("修改日期无效")
                 n = raw["day"]
                 if n in touched or not 1 <= n <= duration or n in protected or (targets and n not in targets):
                     raise ValueError("修改了未指定或已保护的日期")
-                patched[n - 1] = clean_day(facts.normalize_free_day(raw, ctx), n, complete=complete_plan, overnight=n < duration)
+                patched[n - 1] = clean_day(facts.normalize_free_day(raw, ctx), n, complete=complete_plan, overnight=n < duration,
+                                           repair=True, adjustments=adjustments)
                 touched.add(n)
             if complete_plan:
+                check_place_quality(patched, destination)
                 check_travel_legs(patched, origin, destination, duration)
             facts.ground(patched, ctx, party_size, start_date, price_days=touched)
             if patched == days:
@@ -545,7 +670,8 @@ def revise(data: dict) -> dict:
             checks["previous_estimated_cost"] = before_total
             checks["items"] = build_check_items(patched, budget, checks["estimated_cost"], origin=origin,
                 destination=destination, duration=duration, complete_plan=complete_plan,
-                protected=protected, changed_days=changed, keep_cost=keep_cost, previous_cost=before_total)
+                protected=protected, changed_days=changed, keep_cost=keep_cost, previous_cost=before_total,
+                meal_adjustments=adjustments)
             summary = text(result.get("summary", "已调整行程"), 160, "调整说明")
             return {"days": patched, "changed_days": changed, "changes": changes,
                     "summary": summary, "checks": checks, "model": MODEL,
@@ -553,11 +679,11 @@ def revise(data: dict) -> dict:
         except ModelFatal:
             raise
         except ModelRetryable as error:
-            if attempt:
+            if attempt == MAX_MODEL_ATTEMPTS - 1:
                 raise
             messages.append({"role": "user", "content": "上一次响应未成功解析或连接中断。请重新输出完整、有效的 JSON，包含 updates 与 summary。"})
         except ValueError as error:
-            if attempt:
+            if attempt == MAX_MODEL_ATTEMPTS - 1:
                 raise RuntimeError(f"AI 修改未通过约束检查：{error}") from error
             messages.append({"role": "user", "content": f"上一次 JSON 未通过校验：{error}。请保留受保护日期，并重新输出完整 JSON。"})
     raise RuntimeError("DeepSeek 调整失败，请稍后重试")
