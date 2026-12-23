@@ -7,6 +7,16 @@ const weatherNames = code => code == null ? '天气未知' : code === 0 ? '晴' 
 const addDays = (iso, days) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 const dayDate = (trip, day) => trip.start_date ? addDays(trip.start_date, day - 1) : '';
 const dateLabel = iso => iso ? `${Number(iso.slice(5, 7))}月${Number(iso.slice(8, 10))}日` : '';
+const tripClientId = (() => {
+  try {
+    let id = localStorage.getItem('trip-agent-client-v1');
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id || '')) {
+      id = (crypto.randomUUID?.() || `browser-${Date.now()}-${Math.random().toString(36).slice(2)}`).slice(0, 64);
+      localStorage.setItem('trip-agent-client-v1', id);
+    }
+    return id;
+  } catch { return `browser-${Date.now()}-${Math.random().toString(36).slice(2)}`.slice(0, 64); }
+})();
 
 function updateWeatherCard(trip) {
   const card = document.querySelector('.weather-card');
@@ -45,9 +55,9 @@ async function apiPost(path, body) {
   try {
     response = await fetch(path, {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: {'Content-Type': 'application/json', 'X-Trip-Client': tripClientId},
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(100000)
+      signal: AbortSignal.timeout(120000)
     });
   } catch {
     throw new Error('连接行程服务失败，请检查网络后重试');
@@ -77,6 +87,7 @@ renderTrip = function () {
     });
   }
   renderCostsAndEssentials(current);
+  renderTrustChecks(current);
   const help = document.querySelector('.assistant-box p');
   if (help && current.source === 'deepseek') help.textContent = '告诉助手想调整哪一天、希望保留什么，以及预算或节奏要求。仅更新相关日期，可撤销上次修改。';
   if (current.source === 'deepseek') renderCopilotControls(current);
@@ -85,6 +96,21 @@ renderTrip = function () {
 function persistTripState() {
   try { localStorage.setItem(KEY, JSON.stringify(trips)); }
   catch { toast('浏览器存储空间不足'); }
+}
+
+function checkBadge(item) {
+  const passed = item.status === 'passed';
+  return `<span class="trust-check ${passed ? 'check-pass' : 'check-warn'}" title="${esc(item.detail || '')}">${passed ? '✓' : '△'} ${esc(item.label)}</span>`;
+}
+
+function renderTrustChecks(trip) {
+  const items = Array.isArray(trip.checks?.items) ? trip.checks.items : [];
+  const note = document.querySelector('.trip-view .note');
+  if (!items.length || !note) return;
+  const box = document.createElement('div');
+  box.className = 'trust-checks';
+  box.innerHTML = `<span class="trust-title">系统核对</span>${items.map(checkBadge).join('')}`;
+  note.after(box);
 }
 
 function renderCostsAndEssentials(trip) {
@@ -180,6 +206,7 @@ $('plan-form').onsubmit = async event => {
       id: crypto.randomUUID(), origin, destination, start_date, end_date, duration, party_size, budget, preferences, custom_requirements,
       source: 'deepseek', previous: null, days: result.days,
       complete_plan: true, protected_days: [], keep_cost: false, conversation: [],
+      checks: result.checks,
       data_note: `DeepSeek 规划参考：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${party_size} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`
     });
     selected = 0;
@@ -217,23 +244,35 @@ revise = async function (event) {
   }
 };
 
+const previewFieldLabels = {title:'每日标题', transport_cost:'市内交通费用', transport_plan:'市内交通安排', activities:'景点与活动', meals:'餐饮', lodging:'住宿', travel_legs:'往返交通'};
+
+function previewFieldText(day, field) {
+  if (field === 'title') return day.title || '';
+  if (field === 'transport_cost') return money(day.transport_cost);
+  if (field === 'transport_plan') return `${day.transport_plan || '按当日行程选择'} · ${money(day.transport_cost)}`;
+  if (field === 'activities') return (day.activities || []).map(a => `${a.time} ${a.place} · ${money(a.cost)} · ${a.duration_minutes ?? '—'} 分钟`).join('\n') || '无';
+  if (field === 'meals') return (day.meals || []).map(m => `${m.time} ${m.meal_type} ${m.place} · ${money(m.cost)}`).join('\n') || '无';
+  if (field === 'lodging') return day.lodging ? `${day.lodging.name}（${day.lodging.area}） · ${money(day.lodging.cost)}\n${day.lodging.description || ''}` : '无（返程日）';
+  if (field === 'travel_legs') return (day.travel_legs || []).map(l => `${l.phase} ${l.mode}：${l.from} → ${l.to} · ${money(l.cost)}，约 ${l.duration_minutes} 分钟`).join('\n') || '无';
+  return '';
+}
+
 function showRevisionPreview(before, result, instruction, submitButton) {
   document.querySelector('.revision-preview')?.remove();
   const oldCost = total(copy(before)).estimated_total;
   const newCost = total({days:result.days}).estimated_total;
   const delta = newCost - oldCost;
+  const checkItems = Array.isArray(result.checks?.items) ? result.checks.items : [];
+  const warnings = checkItems.filter(item => item.status !== 'passed').map(item => item.detail).filter(Boolean);
+  const serverFields = new Map((result.changes || []).map(change => [change.day, (change.fields || []).map(item => item.field)]));
+  const changedDays = result.changed_days || [];
   const card = document.createElement('section');
   card.className = 'revision-preview';
-  card.innerHTML = `<div class="preview-top"><span class="section-kicker">REVIEW AI CHANGES</span><h4>先看改动，再决定是否应用</h4><p>${esc(result.summary)}</p></div><div class="preview-checks"><span>✓ 受保护日期未改变</span><span>✓ 时间与预算检查通过</span><span>估算费用${delta > 0 ? '增加' : delta < 0 ? '减少' : '不变'}${delta === 0 ? '' : ` ${money(Math.abs(delta))}`}</span></div>${result.changed_days.map(n => {
+  card.innerHTML = `<div class="preview-top"><span class="section-kicker">REVIEW AI CHANGES</span><h4>先看改动，再决定是否应用</h4><p>${esc(result.summary)}</p></div><div class="preview-checks">${checkItems.map(checkBadge).join('')}<span class="trust-check check-cost">估算费用${delta > 0 ? '增加' : delta < 0 ? '减少' : '不变'}${delta === 0 ? '' : ` ${money(Math.abs(delta))}`}</span></div>${warnings.length ? `<p class="preview-caveat">△ ${esc(warnings.join(' '))}</p>` : ''}${changedDays.map(n => {
     const old = before.days[n-1], next = result.days[n-1];
-    const rows = day => [
-      ...day.activities.map(a => `<li><time>${esc(a.time)}</time><span>${esc(a.place)} · ${money(a.cost)}</span></li>`),
-      ...(day.meals || []).map(m => `<li><time>餐饮</time><span>${esc(m.meal_type)} ${esc(m.place)} · ${money(m.cost)}</span></li>`),
-      ...(day.lodging ? [`<li><time>住宿</time><span>${esc(day.lodging.name)} · ${money(day.lodging.cost)}</span></li>`] : []),
-      `<li><time>市内交通</time><span>${money(day.transport_cost)}</span></li>`,
-      ...(day.travel_legs || []).map(l => `<li><time>${esc(l.phase)}</time><span>${esc(l.mode)} ${esc(l.from)} → ${esc(l.to)} · ${money(l.cost)}</span></li>`)
-    ].join('');
-    return `<div class="preview-day"><h5>第 ${n} 天 · ${esc(next.title)}</h5><div class="preview-columns"><div><strong>原计划</strong><ul>${rows(old)}</ul></div><div><strong>AI 建议</strong><ul>${rows(next)}</ul></div></div></div>`;
+    const fields = serverFields.get(n) || Object.keys(previewFieldLabels).filter(field => JSON.stringify(old[field] ?? null) !== JSON.stringify(next[field] ?? null));
+    const fieldRows = fields.map(field => `<div class="preview-field"><h6>${esc(previewFieldLabels[field] || field)}</h6><div class="preview-columns"><div><strong>原计划</strong><p class="preview-diff-text">${esc(previewFieldText(old, field))}</p></div><div><strong>AI 建议</strong><p class="preview-diff-text">${esc(previewFieldText(next, field))}</p></div></div></div>`).join('');
+    return `<div class="preview-day"><h5>第 ${n} 天 · ${esc(next.title)} <small>${fields.length} 项变更</small></h5>${fieldRows || '<p class="preview-unchanged">该日没有字段差异。</p>'}</div>`;
   }).join('')}<div class="preview-actions"><button type="button" class="preview-dismiss">放弃建议</button><button type="button" class="preview-apply">应用修改</button></div>`;
   document.querySelector('.assistant-box').append(card);
   card.scrollIntoView({behavior:'smooth', block:'center'});
@@ -248,6 +287,7 @@ function showRevisionPreview(before, result, instruction, submitButton) {
     const old = copy(before); old.previous = null;
     current.days = result.days;
     current.previous = old;
+    current.checks = result.checks;
     current.data_note = `DeepSeek 调整：${cleanSummary(result.summary)}。景点、餐饮、住宿与交通均为 ${current.party_size || 1} 人合计估算；具体房源、票价、班次及开放时间尚未实时核验。`;
     current.conversation = [...(current.conversation || []), {role:'user', text:instruction}, {role:'agent', text:result.summary}].slice(-12);
     save(total(current));
