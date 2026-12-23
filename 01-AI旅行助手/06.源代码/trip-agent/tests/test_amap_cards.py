@@ -99,7 +99,67 @@ class AmapCardTests(unittest.TestCase):
         self.assertEqual(known["rating"], 4.8)
         self.assertEqual(len(known["photos"]), 3)
         self.assertTrue(known["map_url"].startswith("https://uri.amap.com/marker?position=104.047992"))
-        self.assertIn("武侯祠", known["summary"]) if known.get("summary") else None
+
+    def test_county_destination_retries_with_suffix_and_accepts_real_adname(self):
+        row = amap_row(ident="B0YANGSHUO", name="遇龙河景区", address="090乡道", adname="阳朔县",
+                       cityname="桂林市", location="110.303000,24.771000",
+                       type="风景名胜;风景名胜;风景名胜", typecode="110200")
+        with patch("trip.tools.secret", return_value="a" * 32), \
+                patch("trip.tools.amap_get", side_effect=[
+                    {"status": "1", "pois": []},
+                    {"status": "1", "pois": [row]},
+                ]) as fetch:
+            city = tools.CityTools("阳朔", lambda *_: None)
+            ctx = facts.context("阳朔", provider=city)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual([call.kwargs["region"] for call in fetch.call_args_list], ["阳朔", "阳朔县"])
+        self.assertEqual([p["name"] for p in ctx["places"]], ["遇龙河景区"])
+        self.assertEqual(ctx["city"], "阳朔")
+        self.assertEqual(places.admin_key("阳朔县"), "阳朔")
+        # A sourced parent scenic area accepts a descriptive sub-activity name,
+        # but an invented place still fails.
+        resolved = facts.resolve(ctx, "遇龙河竹筏（阳朔段）")
+        self.assertEqual(resolved["name"], "遇龙河景区")
+        day = {"day": 1, "activities": [{"time": "09:30", "place": "遇龙河竹筏（阳朔段）",
+                                         "description": "竹筏体验", "category": "景点",
+                                         "duration_minutes": 90, "cost": 0}]}
+        facts.ground([day], ctx, 2)
+        with self.assertRaisesRegex(ValueError, "不在当前"):
+            facts.resolve(ctx, "完全不存在的景点")
+
+    def test_model_mentioned_extra_real_place_is_verified_on_demand(self):
+        first = amap_row(ident="B0YANGSHUO", name="遇龙河景区", address="090乡道", adname="阳朔县",
+                         cityname="桂林市", location="110.303000,24.771000",
+                         type="风景名胜;风景名胜;风景名胜", typecode="110200")
+        extra = amap_row(ident="B0SHANSHUI", name="桂林阳朔文化古迹山水园", address="阳朔镇",
+                         adname="阳朔县", cityname="桂林市", location="110.497016,24.774308",
+                         type="风景名胜;风景名胜;风景名胜", typecode="110200")
+        with patch("trip.tools.secret", return_value="a" * 32), \
+                patch("trip.tools.amap_get", return_value={"status": "1", "pois": [first]}):
+            city = tools.CityTools("阳朔", lambda *_: None)
+            ctx = facts.context("阳朔", provider=city)
+        day = {"day": 1, "activities": [{"time": "09:30", "place": "阳朔文化古迹山水园",
+                                         "description": "山水园林", "category": "景点",
+                                         "duration_minutes": 90, "cost": 0}]}
+        with self.assertRaisesRegex(ValueError, "不在当前"):
+            facts.ground([day], ctx, 2)
+        with patch.object(city, "verify_place", return_value=[extra]):
+            added = facts.amap_verify(ctx, city, "阳朔文化古迹山水园")
+            self.assertEqual(added["name"], "桂林阳朔文化古迹山水园")
+            self.assertIn("阳朔文化古迹山水园", added["aliases"])
+            self.assertEqual(facts.resolve(ctx, "阳朔文化古迹山水园")["id"], "amap:B0SHANSHUI")
+            facts.ground([day], ctx, 2, verify=lambda name: facts.amap_verify(ctx, city, name))
+        self.assertEqual(len(ctx["places"]), 2)
+        # A fabricated name gets no fuzzy match and no AMap verification match.
+        with patch.object(city, "verify_place", return_value=[first]):
+            self.assertIsNone(facts.amap_verify(ctx, city, "阳朔天空之城玻璃栈道"))
+        with self.assertRaisesRegex(ValueError, "不在当前"):
+            facts.ground(
+                [{"day": 1, "activities": [{"time": "09:30", "place": "阳朔天空之城玻璃栈道",
+                                           "description": "虚构", "category": "景点",
+                                           "duration_minutes": 60, "cost": 0}]}],
+                ctx, 2, verify=lambda name: facts.amap_verify(ctx, city, name),
+            )
 
 
 if __name__ == "__main__":

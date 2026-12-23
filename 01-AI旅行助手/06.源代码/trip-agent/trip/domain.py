@@ -580,7 +580,7 @@ def restore_generation(patch, original, count):
     return dict(days=days, summary=patch.get("summary") or original.get("summary"))
 
 
-def prepare_days(draft, state, catalog=None, *, adjustments=None):
+def prepare_days(draft, state, catalog=None, *, adjustments=None, verify=None):
     trip = state["trip"]
     count = trip["duration"]
     old = state.get("current_days")
@@ -621,6 +621,7 @@ def prepare_days(draft, state, catalog=None, *, adjustments=None):
             trip["start_date"],
             price_days=seen,
             preserve_legacy=bool(old),
+            verify=verify,
         )
     return days, seen, references, warnings
 

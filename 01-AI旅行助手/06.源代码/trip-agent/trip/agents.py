@@ -103,6 +103,12 @@ class Supervisor:
             if self.emit:
                 self.emit(entry)
 
+    def verify_place(self, name):
+        """Verify a model-mentioned attraction that missed the first AMap list."""
+        if self.model.model == "demo":
+            return None
+        return facts.amap_verify(self.catalog, self.city, name)
+
     def ask(self, role, task, state, *args):
         if role in ("sights", "planner"):
             state = dict(state, place_requirements=facts.prompt(self.catalog, self.excluded))

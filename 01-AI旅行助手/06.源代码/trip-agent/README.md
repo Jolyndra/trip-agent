@@ -68,6 +68,8 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ### 高德真实数据补充（2026-12-23）
 
+县级目的地（如阳朔→高德 `adname=阳朔县`）通过 `places.admin_key` 归一化匹配；候选首查为空时会尝试 `县/区/市` 后缀。评审对首批 25 条之外的真实提及地点执行 `facts.amap_verify` 按需高德核验（精确或短前后缀包含才接受，虚构名称仍拒绝）；`遇龙河竹筏（阳朔段）` 这类由真实候选派生的子活动名可安全映射回候选规范名。
+
 配置高德 Web 服务 Key 后，`CityTools.candidates()` 以 `show_fields=business,photos,navi` 获取真实景点候选；`trip/places.py` 仅保留 AMap 域名下的 https 图片（最多 3 张）。`facts.amap_places` 现在保留：真实高德地点页 `https://www.amap.com/place/{id}`、高德定位 `https://uri.amap.com/marker?...`、类型/评分/地址/电话/参考营业时间、实景照片和字段摘要；同名人工条目会补充这些信息但不覆盖人工来源、开放提示和票价快照。`evidence` 新增 `rating/photos/tel/amap_hours/summary_source`；`facts-ui` 在来源面板显示评分、电话、可点击实景照片和来源/定位链接，Markdown 导出同步带出。
 
 实测：地理编码、v5 POI、步行、静态底图、公交/铁路参考路线均返回 `status=1`；真实生成上海→杭州 2 天 2 人 ¥3,000 为 200 / 17.8 秒，真实调用高德搜索/步行/地理编码/跨城路线并生成含真实酒店、餐厅、景点和实景图的来源面板。高德不提供可订门票/房价/库存，跨城车次为参考价；QPS 有限速，冒烟时曾见 `CUQPS_HAS_EXCEEDED_THE_LIMIT`。外部授权 API（携程/美团/飞猪/小红书）申请路径见 `../../14.高德真实联调与授权申请/高德真实联调记录与外部授权API申请指南.md`。

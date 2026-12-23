@@ -136,6 +136,7 @@ class CityTools:
         key = secret("amap") if enabled else ""
         self.key, self.city, self.report = key if valid_amap_key(key) else "", city, report
         self.issue = "高德密钥格式异常，地点与时间需另行核实" if key and not self.key else ""
+        self._region = ""
         self._lock = threading.Lock()
         self._cache = {}
         self._known = {}
@@ -308,32 +309,61 @@ class CityTools:
         """One city-limited catalog query counts against the same six searches."""
         try:
             return self._search(
-                "景点", "sights", limit=25, fields="business,photos,navi"
+                "景点", "sights", limit=25, fields="business,photos,navi", region_fallback=True
             )
         except LOOKUP_ERROR:
             return []
 
-    def _search(self, keyword, role=None, *, limit=4, fields="business"):
-        args = dict(
+    def verify_place(self, name):
+        """Look up a model-mentioned place on AMap; caller still checks the name closely."""
+        if not self.key:
+            return []
+        keyword = text(name, 80, "地点名称")
+        if len(keyword) < 2:
+            return []
+        try:
+            return self._search(keyword, "sights", limit=5, region_fallback=True)
+        except LOOKUP_ERROR:
+            return []
+
+    def _search(self, keyword, role=None, *, limit=4, fields="business", region_fallback=False):
+        base = dict(
             keywords=text(keyword, 90, "关键词")[:80],
-            region=self.city,
             city_limit="true",
             page_size=limit,
             show_fields=fields,
         )
         if role:
-            args["types"] = POI_TYPES[role]
-        response = self._fetch("search", "https://restapi.amap.com/v5/place/text", **args)
-        if response.get("status") != "1":
-            raise ValueError("地点服务暂不可用")
-        places = response["pois"][:limit]
-        if not isinstance(places, list):
-            raise ValueError("地点服务返回格式异常")
-        for poi in places:
-            if isinstance(poi, dict) and isinstance(poi.get("name"), str):
-                with self._lock:
-                    self._known[poi["name"]] = poi.get("business")
-        return places
+            base["types"] = POI_TYPES[role]
+        # AMap rejects bare county names such as 阳朔 for city-limited search
+        # even though the same place works as 阳朔县. Try unambiguous suffixes
+        # only when the plain city name returns no POIs; one resolved region is
+        # reused for later lookups/hours in the same request.
+        if self._region:
+            regions = [self._region]
+        elif not region_fallback or re.search(r"(?:市|县|区|旗|新区)$", self.city):
+            regions = [self.city]
+        else:
+            regions = [self.city, self.city + "县", self.city + "区", self.city + "市"]
+        for region in regions:
+            response = self._fetch(
+                "search", "https://restapi.amap.com/v5/place/text", **dict(base, region=region)
+            )
+            if response.get("status") != "1":
+                raise ValueError("地点服务暂不可用")
+            places = response.get("pois")
+            if not isinstance(places, list):
+                raise ValueError("地点服务返回格式异常")
+            if not places:
+                continue
+            if region != self.city:
+                self._region = region
+            for poi in places[:limit]:
+                if isinstance(poi, dict) and isinstance(poi.get("name"), str):
+                    with self._lock:
+                        self._known[poi["name"]] = poi.get("business")
+            return places[:limit]
+        return []
 
     def hours(self, place, date):
         """Only use exact matches. Today's opening hours are never projected to a future date."""

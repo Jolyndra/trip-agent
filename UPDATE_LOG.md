@@ -18,6 +18,12 @@
 
 <!-- 在此下方添加实际更新记录，最新记录放在最前面。 -->
 
+### 2026-12-23｜lianjingfan4-cloud（AI 协助）｜修复阳朔等县级目的地高德候选被误杀，增加真实地点按需高德核验
+- 更新：`trip/places.py` 增加市/县/区后缀归一化（`阳朔` 接受高德 `adname=阳朔县`/`cityname=桂林市`），修复 `facts.amap_places` 过滤误删全部高德候选的根因；`CityTools.candidates()` 在空结果时最多尝试 `县/区/市` 后缀；`facts.resolve` 增加有来源约束的别名/根名匹配（`遇龙河竹筏（阳朔段）`→候选`遇龙河景区`，同时不再把虚构/无关博物馆名误配）；新增 `facts.amap_verify` + `CityTools.verify_place` + `Supervisor.verify_place → prepare_days → facts.ground` 按需高德核验，只有 AMap 名称精确/短前后缀包含才接受，并带入真实 AMap 来源/评分/照片/坐标；补充 2 项回归测试（共 **184 项通过**）与 14 目录指南第 6 节记录。
+- 验证：`python -m unittest discover -s tests` 184 项通过；真实 `facts.context("阳朔")` 返回 25 个高德真实候选（含遇龙河景区、阳朔西街、十里画廊、兴坪古镇等），`resolve("遇龙河竹筏（阳朔段）")` 通过；真实 `amap_verify("阳朔文化古迹山水园")` → `桂林阳朔文化古迹山水园` 并接受，伪造“阳朔天空之城玻璃栈道”仍拒绝；真实 `POST /api/trips/generate` 广州→阳朔 3 天 2 人 ¥3,000 返回 **HTTP 200 / 21.1 秒**（真实 DeepSeek 9 次调用，`amap_usage={search:8, walk:6, cache_hits:1, geocode:2}`），不再出现“两次规划均未通过审查”；旧 179 + 新增测试共 184 通过（HTTP 测试需在无并发本地服务/端口干扰时复跑，本次独立复跑通过）。
+- 队友须知：无新增依赖；高德 Key 仍在仓库外 `~/.trip-agent/amap.key`；`facts.amap_verify` 会计入当次高德搜索额度，建议后续观察真实配额与 QPS。
+- 遗留问题：真实票价/房态/库存/12306 实时余票/航班仍依赖授权数据；高德按需核验只覆盖高德能识别且在目的地行政范围内的地点，纯虚构或完全无网络来源的名称仍会被拒绝；osrm/高德/世界数据的地理坐标系仍按既有规则分开。
+
 ### 2026-12-23｜lianjingfan4-cloud（AI 协助）｜高德 Key 真实联调：地点详情/评分/照片/链接落地并附授权申请指南
 - 更新：在最新 main（LangGraph 多智能体）基础上，用真实高德 Key 联通地点/地理编码/步行/静态底图/跨城参考路线；`CityTools.candidates()` 拉取 business+photos+navi；`trip/places.py` 安全解析 AMap 照片/营业时间/电话/类型；`facts.amap_places` 写入真实 AMap 地点页/高德定位/类型/评分/地址/电话/参考营业时间/照片与摘要并回填同名人工条目；`evidence` 与 `facts-ui`/Markdown 展示评分、电话、实景照片、高德来源与定位链接；新增 `tests/test_amap_cards.py` 3 项与《高德真实联调记录与外部授权API申请指南》。
 - 验证：`python -m unittest discover -s tests` **182 项通过**（基线 179 + 3）；真实 `POST /api/trips/generate` 上海→杭州 2 天 2 人 ¥3,000 返回 200 / 17.8 秒，真实 DeepSeek 8 次调用、`amap_usage={search:7, walk:6, cache_hits:2, geocode:2, transit:2}`，真实景点/酒店/餐厅/高铁参考价；`/api/trips/evidence` 与 `/api/map/day`（GCJ-02、静态底图、步行段）实跑通过；无头 Edge 验证真实行程来源面板：6 张高德实景图懒加载后 naturalWidth>0、AMap 地点/定位链接正确、无 JS 错误。未验证：真实可订票价/房态/库存、12306 实时余票、航班、付费第三方数据、高德配额上限。

@@ -259,6 +259,7 @@ def resolve_stops(state: PlanningState, runtime: Runtime):
             state,
             team.catalog,
             adjustments=None if state.get("timing_only") else adjustments,
+            verify=team.verify_place,
         )
         before = {(d["day"], m["meal_type"]): m["time"] for d in prepared[0] for m in d["meals"]}
         for a in adjustments:

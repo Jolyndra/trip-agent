@@ -55,6 +55,86 @@ def canonical(name):
     return re.sub(r"[\s·（）()]+", "", name)
 
 
+def _amap_entry(poi, city):
+    """Convert one AMap POI row into a sourced, bounded place record."""
+    if not isinstance(poi, dict) or not any(
+        isinstance(poi.get(field), str) and geo.admin_key(poi[field]) == geo.admin_key(city)
+        for field in ("cityname", "adname")
+    ):
+        return None
+    ident, raw_name = poi.get("id"), poi.get("name")
+    if not isinstance(ident, str) or not re.fullmatch(r"[\w-]{1,80}", ident):
+        return None
+    if not isinstance(raw_name, str) or not 1 <= len(raw_name.strip()) <= 90:
+        return None
+    name = raw_name.strip()
+    info = poi.get("business") if isinstance(poi.get("business"), dict) else {}
+    rating = geo.amount(info.get("rating"), 5)
+    hours = geo.short(info.get("opentime_week") or info.get("opentime_today"), 180)
+    address = geo.short(poi.get("address"), 140)
+    amap_type = geo.short(poi.get("type"), 120)
+    leaf_type = amap_type.split(";")[-1] if amap_type else ""
+    photo_list = geo.photos(poi.get("photos"))
+    tel = geo.short(info.get("tel"), 80)
+    source = (
+        f"https://www.amap.com/place/{ident}"
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ident)
+        else "https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch"
+    )
+    opening = (
+        f"高德参考营业时间：{hours}；临时调整以景区/商户官方或现场为准"
+        if hours
+        else "高德未标注营业时间；请以官方或现场公告为准"
+    )
+    details = []
+    if leaf_type:
+        details.append(f"高德地图标注类型：{leaf_type}")
+    if rating is not None:
+        details.append(f"高德评分 {rating}/5")
+    if address:
+        details.append(f"地址：{address}")
+    if hours:
+        details.append(f"高德参考营业时间：{hours}")
+    if tel:
+        details.append(f"电话：{tel}")
+    summary = "；".join(details) + "。信息为高德地图地点记录，不代表实时价格、余票或库存。"
+    place = {
+        "id": "amap:" + ident,
+        "name": name,
+        "aliases": [],
+        "source": source,
+        "source_label": "高德地图地点记录（可点击核对）",
+        "checked_at": now(),
+        "ticket": None,
+        "opening": opening,
+        "amap_id": ident,
+        "summary": summary,
+        "summary_source": "amap_fields",
+        "fee_note": "高德地点记录未返回门票/房价；请以官方票务或现场为准",
+    }
+    if leaf_type:
+        place["category"] = leaf_type
+    if address:
+        place["address"] = address
+    if rating is not None:
+        place["rating"] = rating
+    if hours:
+        place["amap_hours"] = hours
+    if tel:
+        place["tel"] = tel
+    if amap_type:
+        place["amap_type"] = amap_type
+    if photo_list:
+        place["photos"] = photo_list
+    location = geo.poi(poi, city, "sights", place["checked_at"])
+    if location:
+        place["amap"] = location
+        place["map_url"] = "https://uri.amap.com/marker?" + urllib.parse.urlencode(
+            {"position": location["location"], "name": name}
+        )
+    return place
+
+
 def amap_places(city, provider):
     """Use the same per-run quota, origin, error handling and rate limiter as the agents."""
     if provider is None or not provider.key:
@@ -67,81 +147,9 @@ def amap_places(city, provider):
         return copy.deepcopy(cached[1]), "沿用六小时内的高德市内地点记录，营业和库存仍待核实。"
     found = []
     for poi in provider.candidates():
-        if not isinstance(poi, dict) or not any(
-            isinstance(poi.get(field), str) and poi[field].removesuffix("市") == city
-            for field in ("cityname", "adname")
-        ):
-            continue
-        ident, name = poi.get("id"), poi.get("name")
-        if not isinstance(ident, str) or not re.fullmatch(r"[\w-]{1,80}", ident):
-            continue
-        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 90:
-            continue
-        info = poi.get("business") if isinstance(poi.get("business"), dict) else {}
-        rating = geo.amount(info.get("rating"), 5)
-        hours = geo.short(info.get("opentime_week") or info.get("opentime_today"), 180)
-        address = geo.short(poi.get("address"), 140)
-        amap_type = geo.short(poi.get("type"), 120)
-        leaf_type = amap_type.split(";")[-1] if amap_type else ""
-        photo_list = geo.photos(poi.get("photos"))
-        tel = geo.short(info.get("tel"), 80)
-        source = (
-            f"https://www.amap.com/place/{ident}"
-            if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ident)
-            else "https://lbs.amap.com/api/webservice/guide/api-advanced/newpoisearch"
-        )
-        opening = (
-            f"高德参考营业时间：{hours}；临时调整以景区/商户官方或现场为准"
-            if hours
-            else "高德未标注营业时间；请以官方或现场公告为准"
-        )
-        details = []
-        if leaf_type:
-            details.append(f"高德地图标注类型：{leaf_type}")
-        if rating is not None:
-            details.append(f"高德评分 {rating}/5")
-        if address:
-            details.append(f"地址：{address}")
-        if hours:
-            details.append(f"高德参考营业时间：{hours}")
-        if tel:
-            details.append(f"电话：{tel}")
-        summary = "；".join(details) + "。信息为高德地图地点记录，不代表实时价格、余票或库存。"
-        place = {
-            "id": "amap:" + ident,
-            "name": name.strip(),
-            "aliases": [],
-            "source": source,
-            "source_label": "高德地图地点记录（可点击核对）",
-            "checked_at": now(),
-            "ticket": None,
-            "opening": opening,
-            "amap_id": ident,
-            "summary": summary,
-            "summary_source": "amap_fields",
-            "fee_note": "高德地点记录未返回门票/房价；请以官方票务或现场为准",
-        }
-        if leaf_type:
-            place["category"] = leaf_type
-        if address:
-            place["address"] = address
-        if rating is not None:
-            place["rating"] = rating
-        if hours:
-            place["amap_hours"] = hours
-        if tel:
-            place["tel"] = tel
-        if amap_type:
-            place["amap_type"] = amap_type
-        if photo_list:
-            place["photos"] = photo_list
-        location = geo.poi(poi, city, "sights", place["checked_at"])
-        if location:
-            place["amap"] = location
-            place["map_url"] = "https://uri.amap.com/marker?" + urllib.parse.urlencode(
-                {"position": location["location"], "name": name.strip()}
-            )
-        found.append(place)
+        place = _amap_entry(poi, city)
+        if place:
+            found.append(place)
     if not found:
         return [], (provider.issue or "高德未返回可核对的市内地点") + "，仅使用人工地点库。"
     with _lock:
@@ -151,8 +159,61 @@ def amap_places(city, provider):
     return found, "已查询高德市内地点记录，票价、营业和库存仍需独立核验。"
 
 
+def amap_verify(ctx, provider, name):
+    """Verify a model-mentioned real place on demand and append it to the candidates.
+
+    Only a close AMap name match is accepted: exact, or a short source/alias
+    extension such as 阳朔文化古迹山水园 → 桂林阳朔文化古迹山水园.  Invented
+    names still fail.  The caller has already tried candidate resolution and
+    therefore the name was not in the initial 25-row list.
+    """
+    if provider is None or not getattr(provider, "key", "") or not hasattr(provider, "verify_place"):
+        return None
+    target = canonical(name)
+    if len(target) < 2:
+        return None
+    hits = provider.verify_place(name)
+    scored = []
+    for poi in hits or []:
+        if not isinstance(poi, dict):
+            continue
+        converted = geo.poi(poi, ctx["city"], "sights", now())
+        if not converted:
+            continue
+        hit = canonical(converted["name"])
+        if hit == target:
+            score = 1000
+        elif len(target) >= 4 and target in hit:
+            score = 700 - (len(hit) - len(target))
+        elif len(hit) >= 4 and hit in target:
+            score = 600 - (len(target) - len(hit))
+        else:
+            continue
+        scored.append((score, poi.get("id"), poi))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (-item[0], str(item[1])))
+    if len(scored) > 1 and scored[0][0] == scored[1][0] and scored[0][1] != scored[1][1]:
+        return None
+    place = _amap_entry(scored[0][2], ctx["city"])
+    if not place:
+        return None
+    if canonical(place["name"]) != target:
+        place["aliases"] = [str(name).strip()]
+    existing = next((item for item in ctx["places"] if item["id"] == place["id"]), None)
+    if existing:
+        if canonical(existing["name"]) != target and str(name).strip() not in existing.setdefault("aliases", []):
+            existing["aliases"].append(str(name).strip())
+        return existing
+    ctx["places"].append(place)
+    ctx["note"] = (ctx.get("note", "") + "；" if ctx.get("note") else "") + (
+        f"已按模型提及的地点“{name}”追加高德即时核验候选。"
+    )
+    return place
+
+
 def context(city, days=None, policy="strict", *, provider=None, allow_world=True):
-    city = city.strip().removesuffix("市")
+    city = geo.admin_key(city.strip())
     if policy not in ("strict", "relaxed"):
         raise ValueError("行程节奏选项无效")
     places = copy.deepcopy(DATA.get(city, []))
@@ -206,11 +267,53 @@ def prompt(ctx, excluded=()):
     )
 
 
+def _place_name_variants(place, city):
+    """Safe name variants for real sub-sights such as 遇龙河竹筏（阳朔段）→遇龙河景区.
+
+    Only variants actually derived from a sourced candidate name/alias are
+    accepted; an invented place name still has no match.
+    """
+    city_key = canonical(city)
+    generic = re.compile(
+        r"(?:国家级|省级|市级)?(?:风景名胜区|风景区|旅游景区|旅游区|景区|度假区|"
+        r"森林公园|湿地公园|公园|博物馆|博物院|纪念馆|故居|古镇|古村|"
+        r"历史文化街区|特色街区|步行街)$"
+    )
+    variants = set()
+    for raw in [place["name"], *place.get("aliases", [])]:
+        for part in re.split(r"[-—–/|｜]", str(raw)):
+            normalized = canonical(part)
+            if not normalized:
+                continue
+            variants.add(normalized)
+            trimmed = normalized
+            if city_key and trimmed.startswith(city_key) and len(trimmed) > len(city_key) + 1:
+                trimmed = trimmed[len(city_key):]
+                if not generic.fullmatch(trimmed):
+                    variants.add(trimmed)
+            core = generic.sub("", trimmed)
+            if len(core) >= 2 and not generic.fullmatch(core):
+                variants.add(core)
+    return variants
+
+
 def resolve(ctx, name):
     normalized = canonical(name)
+    exact = [place for place in ctx["places"] if normalized in _place_name_variants(place, ctx["city"])]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        raise ValueError(f"地点「{name}」匹配到多个候选，请使用候选库中的完整规范名称")
+    # Conservative containment fallback: only root names of at least 3 chars
+    # derived from an existing candidate, and only when the match is unique.
+    fuzzy = {}
     for place in ctx["places"]:
-        if normalized in {canonical(n) for n in [place["name"], *place.get("aliases", [])]}:
-            return place
+        for variant in _place_name_variants(place, ctx["city"]):
+            if len(variant) >= 3 and variant in normalized:
+                fuzzy[place["id"]] = place
+                break
+    if len(fuzzy) == 1:
+        return next(iter(fuzzy.values()))
     raise ValueError(f"地点「{name}」不在当前有来源的候选库中，请更换地点或补充数据源")
 
 
@@ -256,7 +359,7 @@ def normalize_free_day(raw, ctx):
     return result
 
 
-def ground(days, ctx, party, start=None, price_days=None, *, preserve_legacy=False):
+def ground(days, ctx, party, start=None, price_days=None, *, preserve_legacy=False, verify=None):
     """Validate the whole itinerary; only explicitly selected days get new prices."""
     seen = set()
     warnings = []
@@ -267,11 +370,26 @@ def ground(days, ctx, party, start=None, price_days=None, *, preserve_legacy=Fal
                 if ctx["policy"] != "relaxed" or item["place"] != FREE_TIME or item["cost"] != 0:
                     raise ValueError("自由活动需要用户明确同意，且不得伪装成收费景点")
                 continue
+            place, error = None, None
             try:
                 place = resolve(ctx, item["place"])
-            except ValueError:
+            except ValueError as caught:
+                error = caught
+            if place is None and verify is not None and update:
+                # A model may mention a real place that fell outside the first
+                # 25-row AMap list (e.g. a county-level attraction). Verify it
+                # against AMap on demand; do not blindly accept the name.
+                try:
+                    added = verify(item["place"])
+                except Exception:
+                    added = None
+                if added is not None:
+                    place = resolve(ctx, item["place"])
+            if place is None:
                 if not preserve_legacy or update:
-                    raise
+                    raise error or ValueError(
+                        f"地点「{item['place']}」不在当前有来源的候选库中，请更换地点或补充数据源"
+                    )
                 # Old/hand-edited trips may predate the catalog. Never mark them as verified.
                 identifier = "legacy:" + canonical(item["place"])
                 if identifier in seen:

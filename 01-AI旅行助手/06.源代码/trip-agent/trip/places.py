@@ -44,11 +44,19 @@ def short(value, limit=100):
 
 
 def in_city(row, city):
-    city = city.removesuffix("市")
-    return any(
-        isinstance(row.get(k), str) and row[k].removesuffix("市") == city
-        for k in ("cityname", "adname")
-    )
+    target = admin_key(city)
+    return any(isinstance(row.get(k), str) and admin_key(row[k]) == target for k in ("cityname", "adname"))
+
+
+def admin_key(value):
+    """Compare AMap admin names across city/county/district suffixes.
+
+    Yangshuo is commonly typed as 阳朔 while AMap returns adname=阳朔县 and
+    cityname=桂林市. Comparing raw strings drops every real POI for such
+    county-level destinations.
+    """
+    text = str(value or "").strip()
+    return re.sub(r"(?:自治县|自治旗|新区|市|县|区|旗)$", "", text) or text
 
 
 def photos(rows, limit=3):
