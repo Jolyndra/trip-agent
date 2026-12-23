@@ -18,6 +18,12 @@
 
 <!-- 在此下方添加实际更新记录，最新记录放在最前面。 -->
 
+### 2026-12-23｜lianjingfan4-cloud（AI 协助）｜全球真实地点、可点击简介与来源外链
+- 更新：新增 `world.py`（Photon 中文别名地理编码 + Overpass 真实 OSM 地点过滤/配额/去重 + DBpedia 摘要过滤）；`facts.py` 在无本地/高德候选时接入全球候选并把简介/链接写入 `evidence`；`facts-ui.js/css` 把活动名变为可点击来源、展示目的地速览与每条真实地点的简介及官网/维基/Wikidata/OSM 地图/小红书搜索外链；人工清单 11 处补事实型简介；天气改用全球别名地理编码；新增 `tests/test_world.py` 5 项（合计 47 项通过）。
+- 验证：47 Python 测试、`node tests/test_demo.cjs` 通过；真实 API 上海→东京 3 天 2 人预算 ¥30,000 返回 200，7 个不重复真实地点、预算目标 ¥24,300/81.0% passed；`/api/map/day` OSRM 1.8km/24min、`/api/weather/forecast` 东京正确；无头 Edge 验证 demo 与完整工作台：活动名可点击、简介条/来源面板/外链 chips 正常且无 JS 错误。真实 API 预算 ¥15,000 时输出 ¥18,092 超预算被 502 拒绝（诚实失败，已记录）。
+- 队友须知：无新增 Python 包/环境变量；仍按原方式启动即可；首次陌生海外城市需外部请求约 10–20 秒并缓存 6 小时，离线/接口限流会返回健康提示，不伪造地点。
+- 遗留问题：小红书 robots 禁止通用爬虫且搜索需登录，未抓取（仅搜索外链）；Google Places 本机超时且需付费 Key，未接入；维基 API 本机超时，摘要用 DBpedia；OSM/DBpedia 不提供实时票价/库存，部分地点简介为英文或 OSM 事实说明；高德真实 Key 仍未实测。
+
 ### 2026-12-23｜lianjingfan4-cloud（AI 协助）｜预算目标区间与泛化/重复、用餐冲突校验
 - 更新：在同学 facts 地点库/来源校验之上，生成与修订加预算目标区间（70%–100%，建议85%）、分类目标与 3 次尝试反馈；新增 `budget_target`、`meal_repair` 核对项（warning）；服务端拒绝泛化占位名称与跨天完全重复地点；允许模型返回长活动撞餐时在常用餐别时段找最近空档并明示调整；一句话 Demo 支持“10万预算”等数字在前写法；修正 `test_generated_invention_is_retried_then_rejected` 期望调用次数为 `MAX_MODEL_ATTEMPTS=3`。
 - 验证：42 个 Python 测试通过，`node tests/test_demo.cjs` 通过；合并 facts 前真实 API 北京 3 天 10 万→¥90,360（90.4%），北京 5 天 5 万→¥44,720（89.4%）；合并 facts 后真实 API 成都 3 天 10 万返回 200 但仅 ¥49,240（49.2%），`budget_target` 诚实标 warning；未取得高德 Key，未验证高德真实响应/配额。

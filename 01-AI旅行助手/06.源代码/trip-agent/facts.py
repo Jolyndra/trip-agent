@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import world
+
 DATA = json.loads(Path(__file__).with_name("catalog").joinpath("places.json").read_text(encoding="utf-8"))
 TTL = 21600
 _cache = {}
@@ -75,20 +77,36 @@ def context(city, days=None, policy="strict"):
         raise ValueError("行程节奏选项无效")
     with _lock:
         cached = _cache.get(("places", city))
+    overview = None
     if cached and time.monotonic() - cached[0] < TTL:
         places, note = copy.deepcopy(cached[1])
+        with _lock:
+            cached_overview = _cache.get(("overview", city))
+        if cached_overview and time.monotonic() - cached_overview[0] < TTL:
+            overview = copy.deepcopy(cached_overview[1])
     else:
         places = copy.deepcopy(DATA.get(city, []))
         extra, note = amap_places(city)
         names = {n for p in places for n in [p["name"], *p.get("aliases", [])]}
         places.extend(p for p in extra if p["name"] not in names)
+        if not places:
+            foreign, foreign_note, overview = world.places_for(city)
+            if foreign:
+                places.extend(foreign)
+                note = foreign_note
+            elif not extra:
+                note = foreign_note
+            else:
+                note = note + "；" + foreign_note
         with _lock:
             if len(_cache) > 128:
                 _cache.clear()
             _cache[("places", city)] = (time.monotonic(), copy.deepcopy((places, note)))
+            if overview is not None:
+                _cache[("overview", city)] = (time.monotonic(), copy.deepcopy(overview))
     if days is not None and (not places or (days > math.ceil(len(places) / 2) and policy != "relaxed")):
         raise CoverageError(city, len(places), days)
-    return {"city": city, "places": places, "note": note, "policy": policy}
+    return {"city": city, "places": places, "note": note, "policy": policy, "overview": overview}
 
 
 def prompt(ctx):
@@ -197,12 +215,16 @@ def evidence(days, ctx, party, total):
             matching = bool(ticket and ticket["status"] == "official_current" and activity["cost"] == ticket["unit_price"] * party)
             if matching:
                 confirmed += activity["cost"]
+            links = world.links_for(p, ctx["city"])
             records.append({"day": day["day"], "index": index, "place_id": p["id"], "name": p["name"],
                 "status": "sourced", "url": p["source"], "source_label": p["source_label"],
                 "checked_at": p["checked_at"], "opening": p.get("opening", "营业情况待核实"),
                 "coordinate_status": "人工参考坐标，待地图服务核验" if p.get("coordinates") else "无可靠坐标，未绘点",
-                "ticket": ticket, "party_size": party, "planned_cost": activity["cost"], "price_matches": matching})
+                "ticket": ticket, "party_size": party, "planned_cost": activity["cost"], "price_matches": matching,
+                "summary": p.get("summary", ""), "category": p.get("category", ""), "address": p.get("address", ""),
+                "fee_note": p.get("fee_note", ""), "links": links, "primary_url": links[0]["url"] if links else p["source"]})
     return {"version": 1, "checked_at": now(), "activities": records, "coverage_note": ctx["note"],
+        "overview": ctx.get("overview"),
         "budget": {"published_ticket_total": confirmed, "estimated_remainder": total - confirmed, "total": total},
         "notice": "官方公布票价不等于当日余票或成交价。暂按全员成人计算；其他费用为预算估算。刷新依据不会自动改动已保存的价格或受保护日期。"}
 

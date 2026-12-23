@@ -15,6 +15,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import facts
+import world
 
 
 WEB = Path(__file__).with_name("web")
@@ -760,15 +761,23 @@ def weather_forecast(data: dict) -> dict:
         else:
             forecast = None
     if forecast is None:
-        query = urllib.parse.urlencode({"name": destination, "count": 1, "language": "zh", "format": "json"})
-        request = urllib.request.Request(f"https://geocoding-api.open-meteo.com/v1/search?{query}", headers={"User-Agent": "TripAgentCourseDemo/1.0"})
+        latitude = longitude = None
+        geo = world.geocode(destination) if hasattr(world, "geocode") else None
+        if geo:
+            latitude, longitude = geo["lat"], geo["lon"]
         try:
-            with urllib.request.urlopen(request, timeout=12) as response:
-                locations = json.load(response).get("results") or []
-            if not locations:
-                return {"status": "location_not_found", "days": {}, "source": "Open-Meteo"}
-            location = locations[0]
-            params = urllib.parse.urlencode({"latitude": location["latitude"], "longitude": location["longitude"],
+            if latitude is None:
+                # Fallback for places not indexed by Photon; translate common Chinese exonyms first.
+                lookup_name = getattr(world, "CITY_ALIASES", {}).get(destination.strip(), destination)
+                query = urllib.parse.urlencode({"name": lookup_name, "count": 1, "language": "zh", "format": "json"})
+                request = urllib.request.Request(f"https://geocoding-api.open-meteo.com/v1/search?{query}", headers={"User-Agent": "TripAgentCourseDemo/1.0"})
+                with urllib.request.urlopen(request, timeout=12) as response:
+                    locations = json.load(response).get("results") or []
+                if not locations:
+                    return {"status": "location_not_found", "days": {}, "source": "Open-Meteo"}
+                location = locations[0]
+                latitude, longitude = location["latitude"], location["longitude"]
+            params = urllib.parse.urlencode({"latitude": latitude, "longitude": longitude,
                 "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
                 "timezone": "auto", "forecast_days": 16})
             request = urllib.request.Request(f"https://api.open-meteo.com/v1/forecast?{params}", headers={"User-Agent": "TripAgentCourseDemo/1.0"})
