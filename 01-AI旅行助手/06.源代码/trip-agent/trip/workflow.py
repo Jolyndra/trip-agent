@@ -261,6 +261,10 @@ def resolve_stops(state: PlanningState, runtime: Runtime):
             adjustments=None if state.get("timing_only") else adjustments,
             verify=team.verify_place,
         )
+        weather.ground_backups(
+            prepared[0], team.catalog, state["trip"], prepared[1],
+            original=state.get("current_days"), verify=team.verify_place,
+        )
         before = {(d["day"], m["meal_type"]): m["time"] for d in prepared[0] for m in d["meals"]}
         for a in adjustments:
             before[a["day"], a["meal_type"]] = a["from"]
@@ -311,7 +315,7 @@ def rules(state: PlanningState, runtime: Runtime):
                             detail="未获取可用票价，交通金额仅作为预算预留。",
                         )
                     )
-        constraints.validate(proposal, state)
+        constraints.validate(proposal, state, team.catalog)
         if state["meal_adjustments"]:
             edits = "、".join(
                 f"第{m['day']}天{m['meal_type']} {m['from']} → {m['to']}"
@@ -364,7 +368,17 @@ def weather_review(state: PlanningState, runtime: Runtime):
         proposal["checks"],
         weather_exposure=exposed,
         weather_alternatives=weather.alternatives(proposal["days"], state["weather_guide"]),
+        weather_backup_sources=weather.backup_sources(proposal["days"], team.catalog),
     )
+    for row in checks["weather_backup_sources"]:
+        detail = (
+            "、".join(p["name"] for p in row["places"])
+            + "有本市地点来源；当日开放、预约、接驳与费用仍需复查。"
+        ) if row["status"] == "sourced" else "原行程备选未核验，已保留原样；请单独修改对应日期。"
+        checks["items"] = [*checks["items"], dict(
+            id=f"weather_backup_source_{row['day']}", label=f"第 {row['day']} 天天气备选地点来源",
+            status="passed" if row["status"] == "sourced" else "unverified", detail=detail,
+        )]
     repeated = [
         f"第{item['day']}天的{place}"
         for item in checks["weather_alternatives"]

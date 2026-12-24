@@ -13,6 +13,7 @@ from unittest.mock import patch
 import facts
 import server
 from trip.demo import Demo, sample
+from test_place_grounding import Scripted
 
 
 class HttpTests(unittest.TestCase):
@@ -62,6 +63,28 @@ class HttpTests(unittest.TestCase):
             return response.status, response.read().decode()
         finally:
             connection.close()
+
+    def test_structured_weather_backup_is_grounded_in_http_result(self):
+        draft = {"days": Demo().days, "summary": "真实备选"}
+        draft["days"][0].update(weather_backup="四川博物院以及虚构水族馆", weather_backup_places=["四川博物院"])
+        with patch("server.gateway", return_value=Scripted(draft)):
+            code, body = self.call("POST", "/api/trips/generate", sample())
+        self.assertEqual(code, 200)
+        result = json.loads(body)
+        self.assertEqual(result["days"][0]["weather_backup_places"], ["四川博物院"])
+        self.assertNotIn("虚构", result["days"][0]["weather_backup"])
+        self.assertEqual(result["evidence"]["weather_backups"][0]["status"], "sourced")
+
+    def test_streaming_fake_backup_ends_in_error_never_a_result(self):
+        draft = {"days": Demo().days, "summary": "错误备选"}
+        draft["days"][0]["weather_backup"] = "室内游览高密虚构星际水族馆"
+        with patch("server.gateway", return_value=Scripted(draft)):
+            code, body = self.call("POST", "/api/trips/generate", sample(), Accept="application/x-ndjson")
+        self.assertEqual(code, 200)
+        packets = [json.loads(line) for line in body.splitlines()]
+        self.assertEqual(packets[-1]["type"], "error")
+        self.assertIn("天气备选", packets[-1]["data"])
+        self.assertNotIn("result", [p["type"] for p in packets])
 
     def test_health_and_missing_key(self):
         code, result = self.call("GET", "/api/health")

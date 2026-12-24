@@ -97,6 +97,7 @@ function checkNotes(checks) {
 function fieldText(day, field) {
   switch (field) {
     case 'transfers': return TripFacts.walkText(day) || '无';
+    case 'weather_backup_places': return day.weather_backup_places?.join('、') || '未核验';
     case 'transport_cost': return money(day.transport_cost);
     case 'activities': return day.activities.map(a => `${a.time} ${a.place}（${a.category}） · ${a.duration_minutes} 分钟 · ${money(a.cost)}\n${a.description}`).join('\n');
     case 'meals': return day.meals.map(m => `${m.time} ${m.meal_type} ${m.place} · ${money(m.cost)}\n${m.description}`).join('\n');

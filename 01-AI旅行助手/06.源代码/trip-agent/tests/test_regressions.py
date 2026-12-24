@@ -159,7 +159,11 @@ class RegressionTests(unittest.TestCase):
         day["activities"][0]["weather_backup"] = backup
         model = Pipeline(original)
         result = Supervisor(model, forecast=storm).run(request(), True)
-        self.assertIn(backup, result["days"][1]["weather_backup"])
+        # Legacy activity-level prose is recovered, but only sourced names are
+        # rendered; the model's unverified price claim must not survive.
+        self.assertIn("四川博物院", result["days"][1]["weather_backup"])
+        self.assertNotIn("少花110元", result["days"][1]["weather_backup"])
+        self.assertEqual(result["days"][1]["weather_backup_places"], ["四川博物院"])
         self.assertNotIn("weather_backup", result["days"][1]["activities"][0])
         self.assertIn("熊猫", result["checks"]["weather_alternatives"][0]["backup"])
         self.assertEqual(len(model.messages), 2)
@@ -179,10 +183,13 @@ class RegressionTests(unittest.TestCase):
         first = {"summary": "初稿", "days": Demo().days}
         first["days"][1]["weather_backup"] = "字" * 249
         patch_day = Demo().days[1]
-        patch_day["weather_backup"] = "雷暴时用室内科技馆替换熊猫基地"
+        patch_day["weather_backup"] = "雷暴时用四川科技馆替换熊猫基地"
         model = Pipeline(first, {"updates": [patch_day], "summary": "修复"})
         result = Supervisor(model, forecast=storm).run(sample())
-        self.assertEqual(result["days"][1], patch_day)
+        expected = deepcopy(patch_day)
+        expected["weather_backup_places"] = ["四川科技馆"]
+        expected["weather_backup"] = weather.backup_text(expected["weather_backup_places"], expected)
+        self.assertEqual(result["days"][1], expected)
         self.assertNotEqual(first["days"][1], patch_day)
         planners = [x for x in model.messages if x[0] == "行程规划"]
         self.assertEqual(len(planners), 2)

@@ -51,11 +51,12 @@ budget_guide 是全员各项建议额度，目标约预算85%，合理区间70%�
 给候机、离站及取行李留出时间。不能在航班起飞前一小时安排机场就餐。
 具体开销只填数值字段，不在文字里另报总价。
 天气未知不猜测。高温避开正午。alert 日优先室内。用户要求保留的露天地点仍列入 activities，
-写明仅天气允许时游览，并用 weather_backup 列出恶劣天气默认执行的具体室内替代、对应活动和差价。
+写明仅天气允许时游览，并用 weather_backup_places 列出1–3个本市有来源的室内场馆规范名；不要写虚构或外地场馆。
+weather_backup 仅为建议草稿，服务端将依据已核验的 weather_backup_places 重写说明，差价、开放和接驳需另行确认。
 备选不重复计价。优先选择当天尚未安排的地点，若与主行程相同须说明如何合并时段。
-无天气风险时可省略 weather_backup。每项介绍约20字，交通计划和天气备选各约60字，最多240字。不要重复免责声明。
+无天气风险时可同时省略 weather_backup 和 weather_backup_places。每项介绍约20字，交通计划和天气备选各约60字，最多240字。不要重复免责声明。
 单日结构
-{"day":1,"title":"主题","transport_cost":40,"transport_plan":"地铁","weather_backup":"当日备选",
+{"day":1,"title":"主题","transport_cost":40,"transport_plan":"地铁","weather_backup":"当日备选","weather_backup_places":["本市室内场馆规范名"],
 "activities":[{"time":"14:00","place":"地点","description":"介绍","category":"景点","cost":0,"duration_minutes":90}],
 "meals":[{"time":"12:00","meal_type":"午餐","place":"地点","description":"介绍","cost":60}],
 "lodging":{"area":"片区","name":"酒店类型","description":"建议","cost":300},

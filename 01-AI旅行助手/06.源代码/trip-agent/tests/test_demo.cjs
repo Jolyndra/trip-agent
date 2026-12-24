@@ -48,4 +48,11 @@ const detail = facts.markdown({days:[{day:1,meals,transfers,travel_legs:[{fare:q
 assert.match(detail,/杭帮菜馆 · 高德 B123/);
 assert.match(detail,/高德跨城规划 · 参考价/);
 assert.match(detail,/步行约 8 分钟/);
+const backupPlan = {evidence:{notice:'备选地点不代表当日开放', activities:[], weather_backups:[
+  {day:1,status:'sourced',places:[{name:'四川博物院',url:'https://www.scmuseum.cn/'}]},
+  {day:2,status:'unverified',places:[]}
+]}};
+assert.match(facts.markdown(backupPlan), /天气备选依据/);
+assert.match(facts.markdown(backupPlan), /\[四川博物院\]\(https:\/\/www.scmuseum.cn\/\)/);
+assert.match(facts.markdown(backupPlan), /原备选未核验/);
 console.log('PASS 高密行程、预算与天气、商户与票价、分段步行、Markdown 导出');

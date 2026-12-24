@@ -55,6 +55,7 @@ function editActivity(i) {
   delete trip.elapsed_s;
   delete trip.calls;
   delete day.weather_backup;
+  delete day.weather_backup_places;
   delete trip.outdoor_places?.[day.day];
   trip.data_note = '已手动编辑，请重新核对时间与费用。';
   save(total(trip));

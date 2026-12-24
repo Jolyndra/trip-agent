@@ -7,7 +7,10 @@ import re
 from datetime import timedelta
 from math import isfinite
 
+import facts
+
 from .domain import parse_date
+from . import venues
 
 DAILY = {
     "code": "weather_code",
@@ -37,7 +40,7 @@ OUTDOORS = re.compile(
     r"熊猫(?:繁育研究|研究)?基地|动物园|植物园|户外景区|长城|自然保护区|户外步行街|湿地|海滨|露台",
     re.I,
 )
-INDOORS = re.compile("室内|博物馆|美术馆|科技馆|展览馆|电影院|剧院|水族馆|图书馆|商场")
+INDOORS = re.compile("室内|博物馆|博物院|美术馆|艺术馆|科技馆|展览馆|展馆|纪念馆|文化馆|电影院|剧院|水族馆|图书馆|商场|购物中心")
 
 
 def unpack_daily(data):
@@ -141,6 +144,114 @@ def outdoor_places(days):
     return {day["day"]: [a["place"] for a in day["activities"] if exposed(a)] for day in days}
 
 
+def indoor_venue(place):
+    label = place["name"] + " " + place.get("category", "") + " " + place.get("amap_type", "")
+    return bool(
+        (INDOORS.search(label) or re.search(r"museum|gallery|library|cinema|theatre|aquarium", label, re.I))
+        and not exposed({"place": place["name"], "category": place.get("category", "")})
+    )
+
+
+def backup_text(names, day):
+    # Never return the model's free text with unverified extra facilities,
+    # claims about opening, prices or transport appended to a genuine POI.
+    outdoor = [a["place"] for a in day["activities"] if exposed(a)]
+    replaces = ("，替代" + outdoor[0] + ("等露天活动" if len(outdoor) > 1 else "")) if outdoor else ""
+    return (
+        "天气不适合露天游览时，改为室内备选：" + "、".join(names) + replaces
+        + "。启用前请重新核对当日开放、预约、接驳及费用。"
+    )
+
+
+def ground_backups(days, catalog, trip, changed, *, original=None, verify=None):
+    """Ground editable backups; keep locked/historical days byte-for-byte intact."""
+    for day in days:
+        n = day["day"]
+        if n not in changed or not (day.get("weather_backup") or day.get("weather_backup_places")):
+            continue
+        if original and all(
+            day.get(k) == original[n - 1].get(k)
+            for k in ("activities", "weather_backup", "weather_backup_places")
+        ):
+            continue
+        names = day.get("weather_backup_places")
+        if names is None:
+            # Compatibility with older drafts: recover only positively mentioned
+            # sourced venues, then replace the ENTIRE prose, not just its names.
+            text = day.get("weather_backup", "")
+            # Activity-level backups have the original stop prefixed by clean_day.
+            for activity in day["activities"]:
+                text = text.replace(activity["place"] + " · ", "")
+            clauses = re.split(r"[，,；;。]", text)
+            names = []
+            for place in catalog["places"]:
+                aliases = [place["name"], *place.get("aliases", [])]
+                if indoor_venue(place) and any(
+                    any(alias in clause for alias in aliases)
+                    and not re.search(
+                        r"不去|勿去|不要|不安排|取消|避开|不选|不考虑|不推荐|不可|不能|无法|闭馆|停止开放|保持不变|仍按|照旧|原时段|分别安排", clause
+                    )
+                    for clause in clauses
+                ):
+                    names.append(place["name"])
+        if not names:
+            raise ValueError(f"第{n}天天气备选缺少有来源的本市室内地点，请填写 weather_backup_places，不要编造场馆")
+        resolved = []
+        for name in names:
+            try:
+                place = facts.resolve(catalog, name)
+            except ValueError:
+                place = verify(name) if verify else None
+                if place is None:
+                    raise ValueError(f"第{n}天天气备选地点「{name}」不在本市有来源的候选库中") from None
+                place = facts.resolve(catalog, name)
+            if not indoor_venue(place):
+                raise ValueError(f"第{n}天天气备选「{place['name']}」缺少室内场馆依据，请另选本市室内地点")
+            on = parse_date(trip["start_date"]) + timedelta(days=n - 1)
+            if place.get("closed_weekday") == on.weekday():
+                raise ValueError(f"第{n}天天气备选「{place['name']}」当日通常闭馆，请另选地点")
+            if any(
+                rule["place"] in place["name"] and rule["start"] <= on.isoformat() <= rule["end"]
+                for rule in venues.notices(trip)
+            ):
+                raise ValueError(f"第{n}天天气备选「{place['name']}」在公告闭馆期内，请另选地点")
+            if place["name"] not in resolved:
+                resolved.append(place["name"])
+        day["weather_backup_places"] = resolved
+        day["weather_backup"] = backup_text(resolved, day)
+        if len(day["weather_backup"]) > 240:
+            raise ValueError(f"第{n}天天气备选说明过长，请减少备选地点数量")
+
+
+def backup_sources(days, catalog):
+    result = []
+    for day in days:
+        if not day.get("weather_backup"):
+            continue
+        places = []
+        for name in day.get("weather_backup_places", []):
+            try:
+                place = facts.resolve(catalog, name)
+            except ValueError:
+                break
+            if not indoor_venue(place):
+                break
+            places.append({
+                "name": place["name"], "place_id": place["id"], "url": place["source"],
+                "source_label": place["source_label"], "checked_at": place["checked_at"],
+            })
+        names = [p["name"] for p in places]
+        sourced = (
+            bool(names) and day.get("weather_backup_places") == names
+            and day["weather_backup"] == backup_text(names, day)
+        )
+        result.append({
+            "day": day["day"], "status": "sourced" if sourced else "unverified",
+            "places": places if sourced else [],
+        })
+    return result
+
+
 def review(result, state, places, *, demo=False):
     """Flag outdoor plans and require alternatives for new, high-exposure plans only."""
     conflicts = []
@@ -168,10 +279,8 @@ def review(result, state, places, *, demo=False):
         # A meal-only revision must not force changes to existing activities.
         if original and original[n - 1]["activities"] == day["activities"]:
             continue
-        if not backup or not re.search(
-            r"室内|博物|展览|展馆|美术馆|科技馆|水族|商场|图书馆|影城|电影院|剧院|酒店|茶馆|咖啡馆|艺术馆|购物中心|商业中心|文化馆",
-            backup,
-        ):
+        # ground_backups has already resolved and validated the names.
+        if not day.get("weather_backup_places") or not backup:
             missing.append(f"第{n}天（{'、'.join(info['factors'])}）")
     if missing:
         raise ValueError(

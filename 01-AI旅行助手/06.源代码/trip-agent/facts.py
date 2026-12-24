@@ -191,8 +191,6 @@ def amap_verify(ctx, provider, name):
             score = 1000
         elif len(target) >= 3 and target in hit:
             score = 700 - (len(hit) - len(target))
-        elif len(hit) >= 4 and hit in target:
-            score = 600 - (len(target) - len(hit))
         else:
             continue
         scored.append((score, poi.get("id"), poi))
@@ -285,11 +283,7 @@ def prompt(ctx, excluded=()):
 
 
 def _place_name_variants(place, city):
-    """Safe name variants for real sub-sights such as 遇龙河竹筏（阳朔段）→遇龙河景区.
-
-    Only variants actually derived from a sourced candidate name/alias are
-    accepted; an invented place name still has no match.
-    """
+    """Names derived from source records, never arbitrary model-added facilities."""
     city_key = canonical(city)
     generic = re.compile(
         r"(?:国家级|省级|市级)?(?:风景名胜区|风景区|旅游景区|旅游区|景区|度假区|"
@@ -334,12 +328,23 @@ def resolve(ctx, name):
         return exact[0]
     if len(exact) > 1:
         raise ValueError(f"地点「{name}」匹配到多个候选，请使用候选库中的完整规范名称")
-    # Conservative containment fallback: only root names of at least 3 chars
-    # derived from an existing candidate, and only when the match is unique.
+    # Only bounded visit labels may qualify a sourced venue. Containment alone
+    # would accept "人民公园虚构海底世界" as an alias of 人民公园.
+    city = geo.admin_key(ctx["city"])
+    scoped_name = re.sub(
+        r"[（(]([^()（）]+)[）)]",
+        lambda m: "" if m[1] in {city, city + "段", city + "市", city + "县", city + "区"} else m[0],
+        name,
+    )
+    queries = {canonical(scoped_name)}
+    queries.update(q[len(city):] for q in list(queries) if city and q.startswith(city))
     fuzzy = {}
     for place in ctx["places"]:
         for variant in _place_name_variants(place, ctx["city"]):
-            if len(variant) >= 3 and variant in normalized:
+            visits = {"", "参观", "游览", "漫步", "散步", "游玩", "打卡", "深度游", "夜游"}
+            if variant.endswith(("河", "江", "溪")):
+                visits.add("竹筏")
+            if len(variant) >= 3 and any(q == variant + visit for q in queries for visit in visits):
                 fuzzy[place["id"]] = place
                 break
     if len(fuzzy) == 1:
@@ -441,6 +446,9 @@ def ground(days, ctx, party, start=None, price_days=None, *, preserve_legacy=Fal
                     raise ValueError(f"{place['name']} 当日通常闭馆，请换一天，节假日例外尚未核实")
                 warnings.append(f"第{day['day']}天 {place['name']} 通常闭馆，请核实节假日例外")
             if update:
+                # The UI and exports name the verified parent/POI, not an
+                # unverified facility or a generic model query such as 博物馆.
+                item["place"] = place["name"]
                 ticket = ticket_for(ctx, place)
                 if ticket and ticket["status"] == "official_current":
                     item["cost"] = ticket["unit_price"] * party
@@ -505,6 +513,8 @@ def ticket_fact(place):
 
 
 def evidence(days, ctx, party, total):
+    from trip.weather import backup_sources
+
     records, confirmed = [], 0
     for day in days:
         for index, activity in enumerate(day["activities"]):
@@ -516,6 +526,8 @@ def evidence(days, ctx, party, total):
                 continue
             try:
                 p = resolve(ctx, activity["place"])
+                if activity.get("place_id") and activity["place_id"] != p["id"]:
+                    raise ValueError("地点编号与名称不匹配")
             except ValueError:
                 records.append(
                     {
@@ -577,6 +589,7 @@ def evidence(days, ctx, party, total):
         "overview": ctx.get("overview"),
         "checked_at": now(),
         "activities": records,
+        "weather_backups": backup_sources(days, ctx),
         "coverage_note": ctx["note"],
         "budget": {
             "published_ticket_total": confirmed,

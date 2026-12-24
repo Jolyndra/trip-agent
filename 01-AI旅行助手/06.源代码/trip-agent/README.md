@@ -68,7 +68,7 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 ### 高德真实数据补充（2026-12-23）
 
-县级目的地（如阳朔→高德 `adname=阳朔县`）通过 `places.admin_key` 归一化匹配；候选首查为空时会尝试 `县/区/市` 后缀。评审对首批 25 条之外的真实提及地点执行 `facts.amap_verify` 按需高德核验（精确或短前后缀包含才接受，虚构名称仍拒绝）；`遇龙河竹筏（阳朔段）` 这类由真实候选派生的子活动名可安全映射回候选规范名。 ≥5 天行程会取高德第二页候选（去重最多 50 个），`facts.prompt` 写明候选数/天数/每日上限；重复景点重试时反馈会要求用未使用候选替换。 按需核验不再拒绝“博物馆/公园/景区”等真实去处类别，只拦“城市中心/市中心/风情小镇/特色小镇”；裸“博物馆”可由高德解析为具体博物馆。`facts.resolve` 优先匹配规范名/显式别名，避免“穿山景区”被子条目别名撞成歧义。
+县级目的地（如阳朔→高德 `adname=阳朔县`）通过 `places.admin_key` 归一化匹配；候选首查为空时会尝试 `县/区/市` 后缀。评审对首批 25 条之外的真实提及地点执行 `facts.amap_verify` 按需高德核验（精确或高德完整名称包含较短查询词才接受，虚构名称仍拒绝）；`遇龙河竹筏（阳朔段）` 这类由真实候选派生的子活动名可安全映射回候选规范名。 ≥5 天行程会取高德第二页候选（去重最多 50 个），`facts.prompt` 写明候选数/天数/每日上限；重复景点重试时反馈会要求用未使用候选替换。 按需核验不再拒绝“博物馆/公园/景区”等真实去处类别，只拦“城市中心/市中心/风情小镇/特色小镇”；裸“博物馆”可由高德解析为具体博物馆。`facts.resolve` 优先匹配规范名/显式别名，避免“穿山景区”被子条目别名撞成歧义。
 
 配置高德 Web 服务 Key 后，`CityTools.candidates()` 以 `show_fields=business,photos,navi` 获取真实景点候选；`trip/places.py` 仅保留 AMap 域名下的 https 图片（最多 3 张）。`facts.amap_places` 现在保留：真实高德地点页 `https://www.amap.com/place/{id}`、高德定位 `https://uri.amap.com/marker?...`、类型/评分/地址/电话/参考营业时间、实景照片和字段摘要；同名人工条目会补充这些信息但不覆盖人工来源、开放提示和票价快照。`evidence` 新增 `rating/photos/tel/amap_hours/summary_source`；`facts-ui` 在来源面板显示评分、电话、可点击实景照片和来源/定位链接，Markdown 导出同步带出。
 
@@ -111,7 +111,7 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 
 请求成功时会返回 `elapsed_s`、`calls`、`usage`、`amap_usage` 和 `fare_usage`。模型计数包含传输重试。未收到用量的请求不会计入 token 合计，`usage.reported_calls` 可与 `calls` 比较。高德单独统计地点、步行、地理编码、跨城和缓存命中次数。`fare_usage.requests` 记录额外供应商请求次数。服务端不根据 token 猜测账单。
 
-返回 weather 为原始逐日预报，weather_guide 为日期到建议的映射，outdoor_places 为按天编号的露天地点索引。日期状态 level 可取 unknown、normal、caution 或 alert。checks.weather_exposure 列出本次规划受天气影响的地点。每日可选 weather_backup 字符串在修改预览、每日卡片和导出中展示。规则阈值及限制见[系统架构](../../04.架构设计/系统架构.md)。
+返回 weather 为原始逐日预报，weather_guide 为日期到建议的映射，outdoor_places 为按天编号的露天地点索引。日期状态 level 可取 unknown、normal、caution 或 alert。checks.weather_exposure 列出本次规划受天气影响的地点。每日可选 weather_backup_places 为 1–3 个本市室内场馆名称。服务端核对来源、室内类型和已知闭馆日期后生成 weather_backup 说明。checks.weather_backup_sources 和 evidence.weather_backups 提供逐日依据，旧备选无法核实时标为 unverified。修改预览、每日卡片和导出均展示备选。规则阈值及限制见[系统架构](../../04.架构设计/系统架构.md)。
 
 ## 记忆接口约定
 

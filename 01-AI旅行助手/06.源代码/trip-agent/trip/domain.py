@@ -24,6 +24,7 @@ CHANGE_FIELDS = {
     "transport_plan": "市内交通安排",
     "transport_cost": "市内交通费用",
     "weather_backup": "天气备选",
+    "weather_backup_places": "天气备选地点",
     "transfers": "地点间步行",
 }
 COST_LOCK = re.compile(
@@ -358,6 +359,11 @@ def clean_day(raw, n, count, *, adjustments=None, wishes="", existing=False):
         )
     if backup:
         day["weather_backup"] = text(backup, 240, label + "天气备选")
+    if "weather_backup_places" in raw:
+        choices = raw["weather_backup_places"]
+        if not isinstance(choices, list) or not 1 <= len(choices) <= 3:
+            raise ValueError(label + "天气备选地点应为 1–3 个名称")
+        day["weather_backup_places"] = [text(p, 90, label + "天气备选地点") for p in choices]
     return day
 
 

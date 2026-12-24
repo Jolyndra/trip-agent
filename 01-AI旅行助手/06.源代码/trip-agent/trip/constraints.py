@@ -5,6 +5,8 @@ import re
 from itertools import pairwise
 from unicodedata import normalize
 
+import facts
+
 from .domain import COST_LOCK, MEAL_MINUTES, STAY_LOCK, clock
 from .domain import total as trip_total
 
@@ -278,7 +280,8 @@ def feedback(draft, state, issue):
         )
     if "天气备选" in issue:
         problems.append(
-            "每个需要天气备选的日期都要填 weather_backup，长度1–240字，写明具体室内备选地点或调整方式；不能为空或超长。"
+            "室内备选请填 weather_backup_places（1–3个本市有来源的室内场馆规范名），避开周一或公告闭馆地点。"
+            "不要加虚构设施或外地场馆；说明由服务端重写，开放、接驳与费用待核实。"
         )
     if "超出" in issue and "元" in issue:
         problems.append(
@@ -287,7 +290,7 @@ def feedback(draft, state, issue):
     return "。".join(problems)[:650]
 
 
-def validate(proposal, state):
+def validate(proposal, state, catalog=None):
     """Apply trip-wide limits to new plans and edits only to their actual targets."""
     trip = state["trip"]
     requirements = _plain(trip["custom_requirements"])
@@ -310,7 +313,13 @@ def validate(proposal, state):
         if required_meals and len(day["meals"]) < 3:
             raise ValueError(f"第{n}天需将早、中、晚三餐均计入预算")
         for place in revision.get("pinned_places", {}).get(n, []):
-            if not any(_name(place) == _name(a["place"]) for a in activities):
+            expected = place
+            if catalog:
+                try:
+                    expected = facts.resolve(catalog, place)["name"]
+                except ValueError:
+                    pass  # Older saved trips may have no current source.
+            if not any(_name(expected) == _name(a["place"]) for a in activities):
                 raise ValueError(f"第{n}天须保留{place}作为主活动，恶劣天气注明条件与室内备选")
 
 
