@@ -1,0 +1,18 @@
+✔ relative departure dates and family counts feed the total budget (21.3291ms)
+✔ compound budgets include every denomination and respect the total limit (1.4789ms)
+✔ excluded cities cannot override the destination, including local trips (0.796ms)
+✔ per-person amounts are converted to a total exactly once (1.8331ms)
+✔ spending target can precede the budget label (0.73ms)
+✔ dates in a sentence are not mistaken for duration or budget (1.0575ms)
+✔ Chinese date ranges, overnight stays and a year boundary (0.9499ms)
+✔ out of range or contradictory input is rejected before any online submission (2.4057ms)
+✔ same-city trips and city pairs with no explicit 从 (1.5345ms)
+✔ defaults are explicit and an instruction about day two is not a two-day trip (0.788ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 165.2772
