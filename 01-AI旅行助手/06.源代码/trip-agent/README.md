@@ -40,6 +40,7 @@
 | POST /api/trips/revise | 发送当前行程、修改指令、日期保护、费用限制及对话，返回提案 |
 | POST /api/trips/example | 根据提供的城市、日期、人数和预算构造有来源的示例，省略参数时使用默认值 |
 | POST /api/trips/evidence | 提交 trip，含 destination、party_size、days、start_date，返回地点、票价和备选闭馆核对结果。旧请求缺少日期时备选标为待核实，刷新不回写行程 |
+| POST /api/trips/check-place | 手动换地点时提交 destination、place 和其余活动 stops（每项含 day、place）。用本地地点库核对名称和别名，重复时返回 400，允许多个自由活动时段 |
 | POST /api/demo/generate | 发送空对象获取固定示例和流程记录 |
 | POST /api/demo/revise | 以本地规则调整示例行程 |
 | POST /api/weather/forecast | 提交 destination、start_date、end_date，返回 status、days 与 guidance，供工作台刷新 |

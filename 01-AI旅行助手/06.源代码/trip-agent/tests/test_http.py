@@ -193,6 +193,11 @@ class HttpTests(unittest.TestCase):
             "第一天不改，第二天晚点出发",
             "第二天晚点出发，第一天和第三天不改",
             "第二天晚点出发第一天和第三天不改",
+            "第一天和第三天照旧，第二天晚点出发",
+            "第一天保留，第二天晚点出发，第三天保留",
+            "第一天保留第二天晚点出发第三天保留",
+            "第二天晚点出发保留第一天和第三天",
+            "第二天晚点出发，第一天和第三天保持原计划",
         ):
             with self.subTest(instruction=instruction):
                 code, result = self.call("POST", "/api/demo/revise", dict(trip=trip, instruction=instruction))
@@ -202,6 +207,32 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(revised["days"][1]["activities"][0]["time"], "10:00")
                 for index in (0, 2):
                     self.assertEqual(revised["days"][index], trip["days"][index])
+
+    def test_demo_mixed_day_instructions_without_punctuation(self):
+        trip = sample() | {"days": Demo().days}
+        for instruction in (
+            "第二天减少步行第一天和第三天不改",
+            "第一天保持不变第二天减少步行第三天不变",
+            "第一天照旧第二天减少步行第三天照旧",
+        ):
+            with self.subTest(instruction=instruction):
+                code, result = self.call("POST", "/api/demo/revise", dict(trip=trip, instruction=instruction))
+                self.assertEqual(code, 200, result)
+                revised = json.loads(result)
+                self.assertEqual(revised["changed_days"], [2])
+                self.assertEqual(len(revised["days"][1]["activities"]), 2)
+                for index in (0, 2):
+                    self.assertEqual(revised["days"][index], trip["days"][index])
+
+    def test_manual_place_check_uses_local_aliases_and_ignores_free_time(self):
+        for place in ("成都博物馆", " 成都 博物馆 ", "熊猫基地"):
+            data = dict(destination="成都", place=place, stops=[dict(day=2, place="成都博物馆"),
+                                                                 dict(day=2, place="成都大熊猫繁育研究基地")])
+            code, result = self.call("POST", "/api/trips/check-place", data)
+            self.assertEqual(code, 400, result)
+            self.assertIn("第2天", result)
+        data = dict(destination="高密", place=facts.FREE_TIME, stops=[dict(day=3, place=facts.FREE_TIME)])
+        self.assertEqual(self.call("POST", "/api/trips/check-place", data)[0], 200)
 
     def test_demo_museum_prompt_adds_a_distinct_stop(self):
         code, result = self.call("POST", "/api/demo/generate", {})

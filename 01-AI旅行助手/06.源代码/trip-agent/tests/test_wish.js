@@ -4,6 +4,33 @@ const assert = require('node:assert/strict');
 const {parseWish, shiftDate} = require('../web/wish.js');
 const parse = text => parseWish(text, '2026-12-23');
 
+test('relative departure dates and family counts feed the total budget', () => {
+  const wish = parseWish('明天从上海去成都玩三天，两大一小，每人预算1500', '2026-12-24');
+  assert.deepEqual([wish.start_date, wish.end_date, wish.partySize, wish.budget],
+    ['2026-12-25', '2026-12-27', 3, 4500]);
+  assert.deepEqual(wish.assumptions, []);
+  assert.equal(parse('后天去成都，2大2小').partySize, 4);
+  assert.equal(parse('后天去成都，2大2小').start_date, '2026-12-25');
+  assert.equal(parse('今天去成都，1个大人和2个孩子').partySize, 3);
+  assert.equal(parse('今天去成都').start_date, '2026-12-23');
+  assert.equal(parse('下周五去成都').start_date, '2027-01-01');
+  assert.equal(parse('周末去成都').start_date, '2026-12-26');
+  assert.equal(parseWish('明天去成都', '2026-12-31').start_date, '2027-01-01');
+  assert.ok(parse('去成都，12大1小').error);
+  assert.ok(parse('去成都，2人，两大一小').error);
+});
+
+test('compound budgets include every denomination and respect the total limit', () => {
+  for (const [phrase, value] of [
+    ['预算三千五百元', 3500], ['预算三千五', 3500], ['预算1万2', 12000],
+    ['预算一万二千三百四十五', 12345], ['预算一万零五十', 10050],
+    ['预算2千5百', 2500], ['每人预算两千五百元', 5000], ['三千五百元预算', 3500],
+    ['预算5 千', 5000], ['预算十万', 100000], ['预算1万2000', 12000],
+  ]) assert.equal(parse('去成都，2人，' + phrase).budget, value, phrase);
+  assert.ok(parse('去成都，预算10万2').error);
+  assert.ok(parse('去成都，预算三千五百六千').error);
+});
+
 test('excluded cities cannot override the destination, including local trips', () => {
   const local = parse('从高密出发，在高密玩十天，不去青岛');
   assert.deepEqual([local.origin, local.destination, local.days], ['高密', '高密', 10]);

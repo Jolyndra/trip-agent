@@ -35,11 +35,29 @@ STAY_LOCK = re.compile(
     r"(?:住宿|酒店|宾馆|民宿)(?:保持)?(?:不变|原样|别动|不改|不换|照旧)|"
     r"(?:不换|别换|保留|不改|不要改|不调整|保持)(?:原有|原来|原定)?的?(?:住宿|酒店|宾馆|民宿)"
 )
-DAY_LOCK = r"不变|不改|不要改|不要动|别改|别动|不修改|不动|锁定|锁住|原样"
-DAY_BOUNDARY = re.compile(
-    rf"({DAY_LOCK}|晚点出发|晚出发|晚起|早出发|早点出发|提前出发|推迟出发)"
-    r"\s*(?=第\s*[\d零〇一二两三四五六七八九十百]+\s*天|\d{4}-\d{1,2}-\d{1,2}|(?:\d{4}年)?\d{1,2}月\d{1,2}日)"
+DAY_LOCK = r"不变|不改|不要改|不要动|别改|别动|不修改|不动|锁定|锁住|原样|照旧|保持原计划|保持原安排"
+DAY_REFERENCE = re.compile(
+    r"第[\d零〇一二两三四五六七八九十百]+天|\d{4}-\d{2}-\d{2}|(?:\d{4}年)?\d{1,2}月\d{1,2}日"
 )
+
+
+def day_clauses(instruction):
+    """Separate successive instructions while keeping coordinated dates together."""
+    for part in re.split(r"[，,。；;！\n]|但是|然后", normalize_unicode("NFKC", instruction)):
+        part = re.sub(r"\s+", "", STAY_LOCK.sub("", COST_LOCK.sub("", part)))
+        start = 0
+        previous = None
+        for match in DAY_REFERENCE.finditer(part):
+            if previous:
+                gap = part[previous.end():match.start()]
+                if gap and not re.fullmatch(r"和|与|及|以及|、|还有|跟|或|到|至|~|—|-", gap):
+                    # A leading verb belongs to the next date, e.g. 晚起保留第一天.
+                    prefix = re.search(r".+(保留|只改|只修改|调整|修改)$", gap)
+                    boundary = previous.end() + prefix.start(1) if prefix else match.start()
+                    yield part[start:boundary]
+                    start = boundary
+            previous = match
+        yield part[start:]
 
 
 def today():
@@ -122,11 +140,7 @@ def scope(data, trip):
     locked = {number(n, 1, count, "保护日期") for n in locks}
     targets = set()
     lock_others = False
-    # Keep coordinated dates together, but separate adjacent instructions without punctuation.
-    clauses = DAY_BOUNDARY.sub(r"\1，", normalize_unicode("NFKC", instruction))
-    for part in re.split(r"[，,。；;！\n]|但是|然后", clauses):
-        # A lock on a price, hotel or attraction need not lock the whole day.
-        part = STAY_LOCK.sub("", COST_LOCK.sub("", part))
+    for part in day_clauses(instruction):
         found = set()
         for raw in re.findall(r"第\s*(\d+|[零〇一二两三四五六七八九十百]+)\s*天", part):
             if not raw.isdigit() and len(raw) != 1:
@@ -137,9 +151,8 @@ def scope(data, trip):
                 else "零一二三四五六七八九十".index(raw.replace("两", "二").replace("〇", "零"))
             )
             found.add(number(n, 1, count, "指定日期"))
-        date_text = re.sub(r"\s+", "", part)
         for token in re.findall(
-            r"\d{4}-\d{2}-\d{2}|(?<!\d)(?:\d{4}年)?\d{1,2}月\d{1,2}日", date_text
+            r"\d{4}-\d{2}-\d{2}|(?<!\d)(?:\d{4}年)?\d{1,2}月\d{1,2}日", part
         ):
             for i in range(count):
                 day = start + timedelta(days=i)
@@ -151,8 +164,8 @@ def scope(data, trip):
             else:
                 raise ValueError("指定日期不在行程中")
         protect = re.search(
-            r"保留(?:原有|原来)?(?:的)?(?:第|\d)|" + DAY_LOCK,
-            re.sub(r"\s+", "", part),
+            r"保留(?:原有|原来)?(?:的)?(?:第|\d)|保留$|" + DAY_LOCK,
+            part,
         )
         if protect and re.search(r"其他|其余|别的|剩余", part):
             lock_others = True

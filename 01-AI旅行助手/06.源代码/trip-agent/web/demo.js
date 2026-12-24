@@ -2,7 +2,6 @@
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const money = value => '¥' + Math.round(Number(value) || 0).toLocaleString('zh-CN');
-const KEY = 'trip-agent-v1';
 const BUDGET_COLORS = {activities:'#e57a5d', meals:'#e9b44c', lodging:'#31837f', transport:'#3c76a5'};
 const BUDGET_LABELS = {activities:'景点体验', meals:'餐饮', lodging:'住宿', transport:'交通'};
 const WEATHER_NAMES = code => code == null ? '天气未知' : code === 0 ? '晴' : code <= 3 ? '多云' : code <= 48 ? '雾' : code <= 67 ? '雨' : code <= 77 ? '雪' : code <= 82 ? '阵雨' : code <= 86 ? '阵雪' : code <= 99 ? '雷雨' : '天气未知';
@@ -275,16 +274,16 @@ function tripMarkdown(trip) {
   }
   return lines.join('\n') + TripFacts.markdown(trip);
 }
-function saveToWorkbench(trip) {
+async function saveToWorkbench(trip) {
   try {
-    const list = JSON.parse(localStorage.getItem(KEY) || '[]');
-    const arr = Array.isArray(list) ? list.filter(item => item && item.id !== trip.id) : [];
-    arr.unshift(trip);
-    localStorage.setItem(KEY, JSON.stringify(arr.slice(0, 30)));
+    await createTripStore(localStorage, navigator.locks).write(trip, null);
     return true;
-  } catch { toast('浏览器存储空间不足，无法保存到完整工作台'); return false; }
+  } catch (error) {
+    toast('无法保存到完整工作台。' + error.message);
+    return false;
+  }
 }
-function handleAction(action) {
+async function handleAction(action) {
   const trip = state.trip;
   if (!trip) return;
   if (action === 'markdown') return download(`${trip.destination}-一句话行程.md`, tripMarkdown(trip), 'text/markdown');
@@ -302,7 +301,7 @@ function handleAction(action) {
     return;
   }
   if (action === 'workbench') {
-    if (!saveToWorkbench(trip)) return;
+    if (!await saveToWorkbench(trip)) return;
     toast('已保存到完整工作台，正在打开…');
     setTimeout(() => { location.href = '/index.html#itinerary'; }, 250);
   }

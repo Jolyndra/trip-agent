@@ -29,6 +29,18 @@ function shiftDate(iso, count) {
   value.setUTCDate(value.getUTCDate() + count);
   return value.toISOString().slice(0,10);
 }
+function relativeDeparture(text, today) {
+  const offset = text.match(/今天|明天|后天|大后天/);
+  if (offset) return shiftDate(today, ['今天','明天','后天','大后天'].indexOf(offset[0]));
+  const weekday = text.match(/(本|这|下)?(?:周|星期)([一二三四五六日天末])/);
+  if (!weekday) return null;
+  const day = new Date(today + 'T00:00:00Z').getUTCDay() || 7;
+  const target = {一:1,二:2,三:3,四:4,五:5,六:6,日:7,天:7,末:6}[weekday[2]];
+  let delta = target - day;
+  if (weekday[1] === '下' || (!weekday[1] && delta < 0)) delta += 7;
+  return shiftDate(today, delta);
+}
+
 function wishDates(text, today) {
   const dates = [];
   const pattern = /(?:(\d{4})\s*(?:年|-)\s*)?(\d{1,2})\s*(?:月|-)\s*(\d{1,2})\s*(?:日|号)?/g;
@@ -46,12 +58,31 @@ function wishDates(text, today) {
     previousEnd = match.index + match[0].length;
     if (dates.length === 2) break;
   }
-  const start = dates[0] || shiftDate(today, 7);
+  const relative = relativeDeparture(text, today);
+  if (relative && dates[0] && relative !== dates[0]) return {error:'出发日期不一致，请核对日期。'};
+  const start = dates[0] || relative || shiftDate(today, 7);
   if (start < today || start > shiftDate(today, 365)) return {error:'出发日期应在今天至一年内。'};
   const end = dates[1];
   if (end && end < start) return {error:'结束日期不能早于出发日期。'};
   const span = end ? Math.round((Date.parse(end) - Date.parse(start)) / 86400000) + 1 : null;
-  return {start, span, assumed:!dates.length};
+  return {start, span, assumed:!dates.length && !relative};
+}
+
+function budgetValue(raw) {
+  const units = {万:10000,千:1000,百:100,十:10,w:10000,k:1000};
+  raw = raw.replace(/\s+/g, '').replace(/^(?:一)?十万/, '10万').replace(/^十/, '一十');
+  const parts = raw.toLowerCase().matchAll(/(\d+(?:\.\d+)?|[零一二两三四五六七八九]+)([万千百十wk]?)/g);
+  let value = 0;
+  let previous = Infinity;
+  for (const [, digits, unit] of parts) {
+    const number = /^\d/.test(digits) ? Number(digits) : cnNumber(digits);
+    // A trailing digit without a unit is the next denomination, as in 1万2.
+    const scale = units[unit] || (previous > 10 && previous < Infinity && digits.length === 1 ? previous / 10 : 1);
+    if (scale >= previous) return NaN;
+    value += number * scale;
+    previous = scale;
+  }
+  return value;
 }
 
 function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {timeZone:'Asia/Shanghai'})) {
@@ -117,21 +148,26 @@ function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {time
   const flexible = /周末/.test(text) ? 2 : /一周|一个星期/.test(text) ? 7 : null;
   const days = dates.span ?? dayCount ?? flexible ?? 3;
   if (days < 1 || days > 10) return {error:'目前支持 1–10 天，请调整旅行天数。'};
-  const partyMatch = working.match(/(\d+|[零一二两三四五六七八九十]+)\s*个?\s*人/);
-  const party = partyMatch ? cnNumber(partyMatch[1]) : 2;
+  const family = working.match(/(\d+|[零一二两三四五六七八九十]+)\s*个?\s*(?:大人|成人|大)\s*(?:和|加|带|、|\+)?\s*(\d+|[零一二两三四五六七八九十]+)\s*个?\s*(?:小孩|孩子|儿童|小)/);
+  const partyMatch = working.replace(family?.[0] || '', '').match(/(\d+|[零一二两三四五六七八九十]+)\s*个?\s*人/);
+  const familySize = family && cnNumber(family[1]) + cnNumber(family[2]);
+  if (family && partyMatch && familySize !== cnNumber(partyMatch[1])) return {error:'出行人数不一致，请核对人数。'};
+  const party = family ? familySize : partyMatch ? cnNumber(partyMatch[1]) : 2;
   if (party < 1 || party > 12) return {error:'目前支持 1–12 人，请核对出行人数。'};
-  const unit = {'万':10000,'w':10000,'W':10000,'千':1000,'k':1000,'K':1000,'百':100};
   const amount = working.replace(/(\d)[,，](?=\d{3}(?:\D|$))/g,'$1');
-  const match = amount.match(/(?:总预算|预算|总花费|花费|费用|人均|每人)[^\d，,。；;]{0,6}?(\d+(?:\.\d+)?|[零一二两三四五六七八九十]+)\s*(万|千|百|[wWkK])?/)
-    || amount.match(/(\d+(?:\.\d+)?)\s*(万|千|百|[wWkK])?\s*(?:元|块)?\s*(?:的)?\s*(?:总)?(?:预算|花费|费用)/)
-    || amount.match(/(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?\s*(?:元|块)(?:钱)?/);
+  const denomination = /(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万wk])/.source;
+  const number = `(${denomination}(?:\\s*${denomination})*)`;
+  const match = amount.match(new RegExp('(?:总预算|预算|总花费|花费|费用|人均|每人)[^\\d，,。；;]{0,6}?' + number, 'i'))
+    || amount.match(new RegExp(number + '\\s*(?:元|块)?\\s*的?\\s*总?(?:预算|花费|费用)', 'i'))
+    || amount.match(new RegExp(number + '\\s*(?:元|块)(?:钱)?', 'i'));
   if (!match && /预算|总花费/.test(text)) return {error:'请把预算写成明确的金额，例如“预算5000”。'};
   let budget = 5000;
   if (match) {
-    const value = /^\d/.test(match[1]) ? Number(match[1]) : cnNumber(match[1]);
+    const value = budgetValue(match[1]);
+    if (!Number.isFinite(value)) return {error:'请把预算写成明确的金额，例如“预算5000”。'};
     const suffix = amount.slice(match.index + match[0].length);
     const perPerson = /人均|每人/.test(match[0]) || /^\s*(?:元|块)?\s*\/\s*人/.test(suffix);
-    budget = Math.round(value * (unit[match[2]] || 1) * (perPerson ? party : 1));
+    budget = Math.round(value * (perPerson ? party : 1));
   }
   if (budget < 100 || budget > 100000) return {error:'全员总预算应为 100–100000 元，请核对金额。'};
   const preferences = [...new Set(PREFERENCE_RULES.filter(([pattern]) => pattern.test(text)).map(([, label]) => label))].join('、') || '随心探索';
@@ -140,7 +176,7 @@ function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {time
   if (originDefault) assumptions.push('没说出发地，先按 ' + origin + ' 出发');
   if (dates.assumed) assumptions.push('没说具体日期，先按 ' + start + ' 出发');
   if (!dates.span && !dayMatch && !flexible) assumptions.push('没说天数，先按 3 天安排');
-  if (!partyMatch) assumptions.push('没说人数，先按 2 人安排');
+  if (!family && !partyMatch) assumptions.push('没说人数，先按 2 人安排');
   if (!match) assumptions.push('没说预算，先按 5,000 元算');
   return {raw, origin, destination, days, partySize:party, budget, preferences,
     custom_requirements:raw.slice(0, 300), start_date:start, end_date:shiftDate(start, days-1),

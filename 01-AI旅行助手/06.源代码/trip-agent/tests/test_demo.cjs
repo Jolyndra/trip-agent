@@ -4,6 +4,82 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
+const {createTripStore} = require('../web/trip-store.js');
+
+async function checkTabs() {
+  let saved = JSON.stringify([{id:'a', time:'09:00'}, {id:'b', time:'08:00'}]);
+  const storage = {getItem:() => saved, setItem:(key, value) => {saved = value;}};
+  let queue = Promise.resolve();
+  const locks = {request(key, write) {
+    const result = queue.then(write);
+    queue = result.catch(() => {});
+    return result;
+  }};
+  const first = createTripStore(storage, locks);
+  const second = createTripStore(storage, locks);
+  const [a] = first.read();
+  const [stale, b] = second.read();
+  a.time = '10:00';
+  await first.write(a);
+  await second.write({id:'c', time:'11:00'}, null);
+  assert.deepEqual(JSON.parse(saved).map(t => t.time), ['11:00', '10:00', '08:00']);
+  stale.time = '12:00';
+  await assert.rejects(second.write(stale), /其他标签页/);
+  stale.weather = '晴';
+  await assert.rejects(second.write(stale, stale, false), /其他标签页/);
+  assert.equal(JSON.parse(saved)[1].time, '10:00');
+  b.time = '09:30';
+  await second.write(b, b, false);
+  assert.deepEqual(JSON.parse(saved).map(t => t.time), ['11:00', '10:00', '09:30']);
+  const [left] = first.read();
+  const [right] = second.read();
+  left.time = '13:00';
+  right.time = '14:00';
+  const results = await Promise.allSettled([first.write(left), second.write(right)]);
+  assert.deepEqual(results.map(r => r.status), ['fulfilled', 'rejected']);
+  assert.equal(JSON.parse(saved)[0].time, '13:00');
+  await first.write({id:'c', time:'11:00'}, left);
+  assert.equal(JSON.parse(saved)[0].time, '11:00');
+  await assert.rejects(first.write(left, left, false), /其他标签页/);
+  assert.equal(JSON.parse(saved)[0].time, '11:00');
+  const legacy = createTripStore(storage);
+  const [old] = legacy.read();
+  await first.write({id:'d', time:'12:00'}, null);
+  old.time = '15:00';
+  await legacy.write(old);
+  assert.deepEqual(JSON.parse(saved).map(t => t.id), ['c','d','a','b']);
+  const snapshot = saved;
+  storage.setItem = () => { throw new Error('quota'); };
+  await assert.rejects(first.write({id:'e'}, null), /quota/);
+  assert.equal(saved, snapshot);
+  console.log('PASS 多标签页保存、并发冲突、后台刷新与撤销');
+}
+checkTabs().catch(error => {console.error(error); process.exitCode = 1;});
+
+async function checkManualEdit() {
+  const free = '自由安排（不指定景点）';
+  const trip = {budget:5000, sparse_policy:'relaxed', days:[
+    {day:1, activities:[{place:'莫言旧居', time:'10:00', cost:0}]},
+    {day:2, activities:[{place:free, time:'10:00', cost:0, kind:'free_time', category:'自由活动'}]},
+  ]};
+  const input = ['莫言旧居','自选地点','11:00','0'];
+  const ui = vm.createContext({
+    prompt:() => input.shift(), selected:1, current:trip, copy:structuredClone,
+    total:t => ({...t, estimated_total:0}), apiPost:async () => ({ok:true}),
+    save:async () => true, toast:message => {ui.message = message;},
+  });
+  const script = fs.readFileSync(path.join(root,'web/local-store.js'),'utf8');
+  vm.runInContext(script.slice(script.indexOf('async function editActivity'), script.indexOf('async function undoTrip')), ui);
+  await ui.editActivity(0);
+  assert.match(ui.message, /第1天已有/);
+  assert.equal(trip.days[1].activities[0].place, free);
+  await ui.editActivity(0);
+  assert.equal(trip.days[1].activities[0].kind, undefined);
+  assert.equal(trip.days[1].activities[0].category, '景点');
+  assert.equal(trip.previous.days[1].activities[0].kind, 'free_time');
+  console.log('PASS 手动编辑跨天去重、自由活动分类与撤销快照');
+}
+checkManualEdit().catch(error => {console.error(error); process.exitCode = 1;});
 const context = vm.createContext({console, Date, URLSearchParams, document:{addEventListener(){}}});
 context.window = context;
 vm.runInContext(fs.readFileSync(path.join(root, 'web/wish.js'), 'utf8'), context);

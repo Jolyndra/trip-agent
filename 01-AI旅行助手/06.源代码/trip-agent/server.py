@@ -92,6 +92,30 @@ def memory_for(token):
     return MemoryManager(path, token)
 
 
+def check_place(data):
+    """Check a manual edit against the local catalog, without calling any provider."""
+    destination = domain.text(data.get("destination"), 40, "目的地")
+    name = domain.text(data.get("place"), 90, "地点")
+    stops = domain.rows(data.get("stops"), 0, 59, "其他活动")
+    if name == facts.FREE_TIME:
+        return {"ok": True}
+    catalog = facts.context(destination, allow_world=False)
+
+    def identity(place):
+        try:
+            return facts.resolve(catalog, place)["id"]
+        except ValueError:
+            return facts.canonical(place)
+
+    target = identity(name)
+    for item in stops:
+        day = domain.number(item.get("day"), 1, 10, "日期")
+        other = domain.text(item.get("place"), 90, "地点")
+        if identity(other) == target:
+            raise ValueError(f"第{day}天已有该地点，请选择其他景点")
+    return {"ok": True}
+
+
 def trip_evidence(data):
     """Refresh server-owned evidence only. Never copy a client URL or rewrite the saved itinerary."""
     trip = data.get("trip")
@@ -139,6 +163,8 @@ def run(path, data, emit=None, token=None):
         return route(data)
     if path == "/api/trips/evidence":
         return trip_evidence(data)
+    if path == "/api/trips/check-place":
+        return check_place(data)
     if path == "/api/trips/example":
         return example_trip(data, emit)
     demo = path.startswith("/api/demo/")
@@ -216,6 +242,7 @@ class Handler(SimpleHTTPRequestHandler):
             "/api/map/day",
             "/api/weather/forecast",
             "/api/trips/evidence",
+            "/api/trips/check-place",
         }:
             return self.reply(404, {"error": "接口不存在"})
         host = self.headers.get("Host", "")

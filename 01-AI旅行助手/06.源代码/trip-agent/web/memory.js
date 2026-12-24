@@ -151,7 +151,7 @@ const tripMemory = (() => {
       const result = await job;
       if (previous === trip.previous && result.version !== proposal.version) {
         trip.memory_undo = result.version;
-        persistTripState();
+        await persistTripState(trip);
       }
       if (dialog.open) manage();
       return '长期偏好已更新';

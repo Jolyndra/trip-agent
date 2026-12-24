@@ -77,7 +77,7 @@ async function ensureWeather(trip) {
   } finally {
     trip.weather_checked_at = Date.now();
     weatherPending.delete(trip.id);
-    persistTripState();
+    persistTripState(trip);
     if (current === trip) updateWeatherCard(trip);
   }
 }
@@ -192,7 +192,7 @@ renderTrip = function () {
   const timeline = document.querySelector('.timeline');
   if (timeline && current.complete_plan) {
     TripFacts.mount(timeline.parentElement, current, current.days[selected] || current.days[0], apiPost, () => {
-      persistTripState();
+      persistTripState(current);
       updateWeatherCard(current);
       const status = document.querySelector('.plan-checks');
       if (status) status.innerHTML = planChecks(current.checks);
@@ -210,9 +210,9 @@ renderTrip = function () {
   if (current.complete_plan) renderCopilotControls(current);
 };
 
-function persistTripState() {
-  try { localStorage.setItem(KEY, JSON.stringify(trips)); }
-  catch { toast('浏览器存储空间不足'); }
+function persistTripState(trip) {
+  if (!trips.includes(trip)) return false;
+  return save(trip, trip, false);
 }
 
 function mountFareEditor(row, trip, day, leg) {
@@ -235,7 +235,7 @@ function mountFareEditor(row, trip, day, leg) {
     input.value = leg.fare.high;
     input.oninput();
   }
-  details.querySelector('form').onsubmit = event => {
+  details.querySelector('form').onsubmit = async event => {
     event.preventDefault();
     if (trip !== current || !details.isConnected || !input.validity.valid) return;
     if (trip.protected_days?.includes(day.day)) return toast('请先解除当天保护');
@@ -263,7 +263,7 @@ function mountFareEditor(row, trip, day, leg) {
       b.total = trip.estimated_total;
       b.estimated_remainder = b.total - (b.published_ticket_total || 0);
     }
-    save(trip);
+    if (!await save(trip)) return;
     toast(`已更新${leg.phase}票价，全程估算 ${money(trip.estimated_total)}`);
   };
   row.append(details);
@@ -309,12 +309,12 @@ function renderCopilotControls(trip) {
       updateWeatherCard(trip);
       button.classList.toggle('active', locked.has(day));
       button.setAttribute('aria-pressed', String(locked.has(day)));
-      persistTripState();
+      persistTripState(trip);
     };
   });
   guards.querySelector('#keep-cost').onchange = event => {
     trip.keep_cost = event.target.checked;
-    persistTripState();
+    persistTripState(trip);
   };
   const history = document.createElement('div');
   history.className = 'copilot-history';
@@ -383,7 +383,7 @@ async function createTrip(demo, input = {}) {
       data_note: cleanSummary(result.summary) + '。公布票价见来源面板，食宿和交通按全员估算。余票、房源和开放情况需出行前核实。'
     });
     selected = 0;
-    save(trip);
+    if (!await save(trip, null)) return;
     progress.hidden = true;
     $('itinerary').scrollIntoView({behavior:'smooth'});
     toast(demo ? '已打开成都示例，未调用模型' : '新行程已保存在当前浏览器' + (result.memory_warning ? '。' + result.memory_warning : ''));
@@ -481,7 +481,7 @@ function showRevisionPreview(before, result, instruction, submitButton, profile)
     current.previous = old;
     current.data_note = `行程调整：${cleanSummary(result.summary)}。公布票价见来源面板，其余按 ${current.party_size || 1} 人合计估算。房源、余票、班次及开放时间待核实。`;
     current.conversation = [...(current.conversation || []), {role:'user', text:instruction}, {role:'agent', text:result.summary}].slice(-12);
-    save(total(current));
+    if (!await save(total(current))) return;
     toast(`已应用第 ${result.changed_days.join('、')} 天的修改，可撤销`);
     if (remember?.checked) {
       const applied = current;
