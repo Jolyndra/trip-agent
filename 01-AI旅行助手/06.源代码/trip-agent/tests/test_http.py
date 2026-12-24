@@ -183,6 +183,56 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(final["days"][1]["activities"][0]["time"], "10:00")
         self.assertEqual(final["checks"]["estimated_cost"], 4180)
 
+    def test_demo_revision_changes_only_the_requested_day(self):
+        code, result = self.call("POST", "/api/demo/generate", {})
+        self.assertEqual(code, 200)
+        data = json.loads(result)
+        trip = data["trip"] | {"days": data["days"]}
+        for instruction in (
+            "第一天不变第二天晚点出发",
+            "第一天不改，第二天晚点出发",
+            "第二天晚点出发，第一天和第三天不改",
+            "第二天晚点出发第一天和第三天不改",
+        ):
+            with self.subTest(instruction=instruction):
+                code, result = self.call("POST", "/api/demo/revise", dict(trip=trip, instruction=instruction))
+                self.assertEqual(code, 200, result)
+                revised = json.loads(result)
+                self.assertEqual(revised["changed_days"], [2])
+                self.assertEqual(revised["days"][1]["activities"][0]["time"], "10:00")
+                for index in (0, 2):
+                    self.assertEqual(revised["days"][index], trip["days"][index])
+
+    def test_demo_museum_prompt_adds_a_distinct_stop(self):
+        code, result = self.call("POST", "/api/demo/generate", {})
+        self.assertEqual(code, 200)
+        data = json.loads(result)
+        trip = data["trip"] | {"days": data["days"]}
+        code, result = self.call("POST", "/api/demo/revise", dict(trip=trip, instruction="第一天增加博物馆"))
+        self.assertEqual(code, 200, result)
+        revised = json.loads(result)
+        self.assertEqual(revised["changed_days"], [1])
+        self.assertEqual(revised["days"][1:], trip["days"][1:])
+        before = {a["place"] for a in trip["days"][0]["activities"]}
+        after = revised["days"][0]["activities"]
+        self.assertEqual(len(after), len(before) + 1)
+        self.assertTrue(before < {a["place"] for a in after})
+        self.assertEqual(sum(a["category"] == "博物馆" for a in after), 1)
+        places = [a["place"] for day in revised["days"] for a in day["activities"]]
+        self.assertEqual(len(places), len(set(places)))
+
+    def test_demo_museum_skips_monday_closure_and_used_alias(self):
+        for start, end, alias in (("2027-01-04", "2027-01-06", None), ("2027-01-05", "2027-01-07", "川博")):
+            with self.subTest(start=start, alias=alias):
+                trip = sample() | {"days": Demo().days, "start_date": start, "end_date": end}
+                if alias:
+                    trip["days"][1]["activities"][2]["place"] = alias
+                proposal = dict(trip=trip, instruction="第一天增加博物馆")
+                code, result = self.call("POST", "/api/demo/revise", proposal)
+                self.assertEqual(code, 200, result)
+                activities = json.loads(result)["days"][0]["activities"]
+                self.assertIn("杜甫草堂", [a["place"] for a in activities])
+
     def test_streamed_error_is_terminal(self):
         _, result = self.call("POST", "/api/trips/generate", {}, Accept="application/x-ndjson")
         self.assertEqual(json.loads(result)["type"], "error")

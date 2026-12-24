@@ -73,15 +73,20 @@ function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {time
     const imMatch = text.match(/(?:我在|人在|坐标|目前在)\s*([\u4e00-\u9fa5]{2,6})/);
     if (imMatch) origin = imMatch[1];
   }
+  // Keep exclusions in the original requirements, but out of both destination matchers.
+  const route = text.replace(
+    /(?:不想去|不要去|不去|不想到|不到|别去|避开|排除|不考虑|不经过|不途经)\s*[\u4e00-\u9fa5]+(?:[、和与][\u4e00-\u9fa5]+)*/g,
+    ' '
+  );
   const cityHits = [];
   for (const city of KNOWN_CITIES) {
-    let index = text.indexOf(city);
-    while (index >= 0) { cityHits.push({city, index}); index = text.indexOf(city, index + 1); }
+    let index = route.indexOf(city);
+    while (index >= 0) { cityHits.push({city, index}); index = route.indexOf(city, index + 1); }
   }
   cityHits.sort((a, b) => a.index - b.index);
   if (!origin && cityHits.length > 1) {
     const first = cityHits[0], next = cityHits[1];
-    const between = text.slice(first.index + first.city.length, next.index);
+    const between = route.slice(first.index + first.city.length, next.index);
     if (/^\s*(?:出发|出发去|前往|到|去|飞|飞往|→|->|往返|至)\s*$/.test(between)) {
       origin = first.city;
       destination = next.city;
@@ -90,13 +95,14 @@ function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {time
   if (origin) {
     origin = KNOWN_CITIES.find(city => origin.includes(city)) || origin;
   }
-  const otherHits = cityHits.filter(hit => hit.city !== origin);
-  if (!destination && otherHits.length) destination = otherHits[0].city;
   if (!destination) {
-    const toMatch = text.match(/(?:想去|想去的地方是|目的地|去|到|前往|飞往|飞)\s*([\u4e00-\u9fa5]{2,10}?)(?=\d|玩|旅游|旅行|逛|待|呆|住|自由行|，|,|。|！|!|\s|$)/);
-    if (toMatch && !/^(哪|哪里|哪儿|什么地方)$/.test(toMatch[1])) destination = toMatch[1];
+    const toMatch = route.match(/(?:想去|想去的地方是|目的地|去|到|前往|飞往|飞|(?:^|[，,。；;\s])在)\s*([\u4e00-\u9fa5]{2,10}?)(?=\d|玩|旅游|旅行|逛|待|呆|住|自由行|，|,|。|！|!|\s|$)/);
+    if (toMatch && !/^(哪|哪里|哪儿|什么地方)$/.test(toMatch[1])) {
+      destination = KNOWN_CITIES.find(city => toMatch[1].startsWith(city)) || toMatch[1];
+    }
   }
-  if (!destination && origin && (/同城|本地游/.test(text) || cityHits.filter(hit => hit.city === origin).length > 1)) destination = origin;
+  if (!destination && origin && (/同城|本地游/.test(route) || cityHits.filter(hit => hit.city === origin).length > 1)) destination = origin;
+  if (!destination) destination = cityHits.find(hit => hit.city !== origin)?.city;
   if (!destination) return {error: '没听出你想去哪里。可以试试：“我想从上海去成都玩3天，2个人，预算5000”。'};
   if (!origin) {
     originDefault = true;
@@ -116,14 +122,16 @@ function parseWish(rawText, today = new Date().toLocaleDateString('sv-SE', {time
   if (party < 1 || party > 12) return {error:'目前支持 1–12 人，请核对出行人数。'};
   const unit = {'万':10000,'w':10000,'W':10000,'千':1000,'k':1000,'K':1000,'百':100};
   const amount = working.replace(/(\d)[,，](?=\d{3}(?:\D|$))/g,'$1');
-  const match = amount.match(/(?:总预算|预算|总花费|花费|费用|人均)[^\d，,。；;]{0,6}?(\d+(?:\.\d+)?|[零一二两三四五六七八九十]+)\s*(万|千|百|[wWkK])?/)
+  const match = amount.match(/(?:总预算|预算|总花费|花费|费用|人均|每人)[^\d，,。；;]{0,6}?(\d+(?:\.\d+)?|[零一二两三四五六七八九十]+)\s*(万|千|百|[wWkK])?/)
     || amount.match(/(\d+(?:\.\d+)?)\s*(万|千|百|[wWkK])?\s*(?:元|块)?\s*(?:的)?\s*(?:总)?(?:预算|花费|费用)/)
     || amount.match(/(\d+(?:\.\d+)?)\s*(万|千|[wWkK])?\s*(?:元|块)(?:钱)?/);
   if (!match && /预算|总花费/.test(text)) return {error:'请把预算写成明确的金额，例如“预算5000”。'};
   let budget = 5000;
   if (match) {
     const value = /^\d/.test(match[1]) ? Number(match[1]) : cnNumber(match[1]);
-    budget = Math.round(value * (unit[match[2]] || 1) * (match[0].includes('人均') ? party : 1));
+    const suffix = amount.slice(match.index + match[0].length);
+    const perPerson = /人均|每人/.test(match[0]) || /^\s*(?:元|块)?\s*\/\s*人/.test(suffix);
+    budget = Math.round(value * (unit[match[2]] || 1) * (perPerson ? party : 1));
   }
   if (budget < 100 || budget > 100000) return {error:'全员总预算应为 100–100000 元，请核对金额。'};
   const preferences = [...new Set(PREFERENCE_RULES.filter(([pattern]) => pattern.test(text)).map(([, label]) => label))].join('、') || '随心探索';

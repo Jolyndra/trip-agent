@@ -28,12 +28,17 @@ CHANGE_FIELDS = {
     "transfers": "地点间步行",
 }
 COST_LOCK = re.compile(
-    r"(?:花费|费用|成本|预算|总价)(?:(?:不能|不要|不得|不再|别|不)(?:增加|提高|上涨|变多|涨)|(?:保持)?不变)"
+    r"(?:花费|费用|成本|预算|总价)(?:(?:不能|不要|不得|不再|别|不)(?:增加|提高|上涨|变多|涨)|(?:保持)?(?:不变|不改))"
     r"|不增加(?:花费|费用|成本|预算|总价)"
 )
 STAY_LOCK = re.compile(
     r"(?:住宿|酒店|宾馆|民宿)(?:保持)?(?:不变|原样|别动|不改|不换|照旧)|"
     r"(?:不换|别换|保留|不改|不要改|不调整|保持)(?:原有|原来|原定)?的?(?:住宿|酒店|宾馆|民宿)"
+)
+DAY_LOCK = r"不变|不改|不要改|不要动|别改|别动|不修改|不动|锁定|锁住|原样"
+DAY_BOUNDARY = re.compile(
+    rf"({DAY_LOCK}|晚点出发|晚出发|晚起|早出发|早点出发|提前出发|推迟出发)"
+    r"\s*(?=第\s*[\d零〇一二两三四五六七八九十百]+\s*天|\d{4}-\d{1,2}-\d{1,2}|(?:\d{4}年)?\d{1,2}月\d{1,2}日)"
 )
 
 
@@ -117,7 +122,9 @@ def scope(data, trip):
     locked = {number(n, 1, count, "保护日期") for n in locks}
     targets = set()
     lock_others = False
-    for part in re.split(r"[，,。；;！\n]|但是|然后", normalize_unicode("NFKC", instruction)):
+    # Keep coordinated dates together, but separate adjacent instructions without punctuation.
+    clauses = DAY_BOUNDARY.sub(r"\1，", normalize_unicode("NFKC", instruction))
+    for part in re.split(r"[，,。；;！\n]|但是|然后", clauses):
         # A lock on a price, hotel or attraction need not lock the whole day.
         part = STAY_LOCK.sub("", COST_LOCK.sub("", part))
         found = set()
@@ -144,7 +151,7 @@ def scope(data, trip):
             else:
                 raise ValueError("指定日期不在行程中")
         protect = re.search(
-            r"保留(?:原有|原来)?(?:的)?(?:第|\d)|不变|不要改|不要动|别改|别动|不修改|不动|锁定|锁住|原样",
+            r"保留(?:原有|原来)?(?:的)?(?:第|\d)|" + DAY_LOCK,
             re.sub(r"\s+", "", part),
         )
         if protect and re.search(r"其他|其余|别的|剩余", part):

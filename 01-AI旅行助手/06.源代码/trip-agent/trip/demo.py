@@ -10,6 +10,7 @@ from pathlib import Path
 import facts
 
 from .domain import clock, number, parse_date, today
+from .weather import backup_closure
 
 
 def sample():
@@ -138,10 +139,60 @@ def example_days(trip, policy):
     return days
 
 
+def add_museum(day, trip, catalog, used):
+    date = parse_date(trip["start_date"]) + timedelta(days=day["day"] - 1)
+    for museum in catalog["places"]:
+        names = [museum["name"], *museum.get("aliases", [])]
+        if (
+            museum["id"] not in used
+            and any(re.search("博物[馆院]", name) for name in names)
+            and not backup_closure(museum, catalog["city"], date)
+        ):
+            break
+    else:
+        raise ValueError("当日没有未使用且符合已知开放规则的馆藏地点，请调整日期")
+
+    activities = day["activities"]
+    first = activities[0]
+    start = clock(first["time"])
+    stop = min(
+        (clock(item["time"]) for item in [*activities[1:], *day["meals"]]
+         if clock(item["time"]) > start),
+        default=17 * 60,
+    )
+    # Keep both original visits and leave time for transfers on either side.
+    if len(activities) >= 6 or min(stop, 17 * 60) - start < 150:
+        raise ValueError("首项活动后没有足够的参观和接驳时间，请先调整当天安排")
+    first["duration_minutes"] = min(first["duration_minutes"], 30)
+    visit = start + 60
+    activities.insert(
+        1,
+        dict(
+            time=f"{visit // 60:02d}:{visit % 60:02d}",
+            place=museum["name"],
+            category="博物馆",
+            description="参观展览，需核对预约、开放时间及票价",
+            cost=0,
+            duration_minutes=60,
+        ),
+    )
+    day["title"] = "博物馆与城市游览"
+    used.add(museum["id"])
+
+
 def change(state):
     instruction = state["revision"]["instruction"]
     updates = []
     originals = {day["day"]: day for day in state["current_days"]}
+    if "博物馆" in instruction:
+        # The planner only sees editable days. The supervisor already excluded locked stops.
+        catalog = dict(city=state["trip"]["destination"], places=state["demo_candidates"])
+        used = {
+            facts.resolve(catalog, item["place"])["id"]
+            for day in originals.values()
+            for item in day["activities"]
+            if item["place"] != facts.FREE_TIME
+        }
     for n in state["revision"]["allowed_days"]:
         day = deepcopy(originals[n])
         activities = day["activities"]
@@ -171,17 +222,8 @@ def change(state):
         if re.search("省钱|降低预算|便宜|减少预算", instruction):
             day["transport_cost"] = round(day["transport_cost"] * 0.7)
             day["transport_plan"] = "改乘公交或地铁，优先使用公共交通"
-        if "博物馆" in instruction and not any("博物馆" in a["place"] for a in activities):
-            if state["trip"]["destination"].removesuffix("市") != "成都":
-                raise ValueError("当前示例没有可替换的已收录博物馆")
-            activities[0].pop("place_id", None)
-            activities[0].pop("kind", None)
-            activities[0].update(
-                place="成都博物馆",
-                category="博物馆",
-                description="参观展览，需核对预约与开放时间",
-                cost=0,
-            )
+        if "博物馆" in instruction and not any(re.search("博物[馆院]", a["place"]) for a in activities):
+            add_museum(day, state["trip"], catalog, used)
         if day != originals[n]:
             updates.append(day)
     if not updates:

@@ -114,6 +114,10 @@ class Supervisor:
     def ask(self, role, task, state, *args):
         if role in ("sights", "planner"):
             state = dict(state, place_requirements=facts.prompt(self.catalog, self.excluded))
+            if role == "planner" and self.model.model == "demo" and "revision" in state:
+                state["demo_candidates"] = [
+                    place for place in self.catalog["places"] if place["id"] not in self.excluded
+                ]
             task += "\n活动必须遵守 place_requirements 的候选库、去重及留白要求。"
         hints = self.recall.context(role) if self.recall else {}
         if hints:

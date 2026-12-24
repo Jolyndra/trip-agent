@@ -4,6 +4,25 @@ const assert = require('node:assert/strict');
 const {parseWish, shiftDate} = require('../web/wish.js');
 const parse = text => parseWish(text, '2026-12-23');
 
+test('excluded cities cannot override the destination, including local trips', () => {
+  const local = parse('从高密出发，在高密玩十天，不去青岛');
+  assert.deepEqual([local.origin, local.destination, local.days], ['高密', '高密', 10]);
+  assert.equal(parse('从高密出发，不去青岛，去成都玩3天').destination, '成都');
+  assert.equal(parse('从上海去宁波玩3天，不去杭州').destination, '宁波');
+  assert.equal(parse('我在上海，想去成都玩3天').destination, '成都');
+  assert.ok(parse('我在高密，不去青岛').error);
+  assert.ok(parse('从高密出发，不去青岛').error);
+});
+
+test('per-person amounts are converted to a total exactly once', () => {
+  for (const phrase of ['每人预算2000', '每人2000元', '人均预算2000', '预算2000元/人']) {
+    assert.equal(parse('从上海去成都玩3天，2个人，' + phrase).budget, 4000, phrase);
+  }
+  assert.equal(parse('去成都，3人，每人预算1.2千').budget, 3600);
+  assert.equal(parse('去成都，2人，总预算2000').budget, 2000);
+  assert.ok(parse('去成都，2人，每人预算6万').error);
+});
+
 test('spending target can precede the budget label', () => {
   assert.equal(parse('上海去杭州三天，2人，10万预算').budget,100000);
   assert.equal(parse('到东京玩三天，8千的总预算').budget,8000);
