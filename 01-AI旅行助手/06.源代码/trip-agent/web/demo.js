@@ -143,7 +143,7 @@ function activityRows(day, destination) {
       <div class="activity-rail"><span class="activity-dot"></span></div>
       <div class="activity-body">
         <div class="activity-title"><h4>${esc(item.place)}</h4><span class="activity-price">${money(item.cost || 0)}</span></div>
-        <p>${esc(item.description || '')}</p>
+        <p>${esc(TripFacts.activityDescription(item))}</p>
         <div class="activity-meta"><span class="chip">${esc(item.category || '体验')}</span><span>约 ${esc(item.duration_minutes ?? '—')} 分钟</span>${item.kind === 'free_time' ? '' : `<a class="place-link" target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/search?query=${query}">地图 ↗</a>`}</div>
       </div>
     </div>`;
@@ -170,11 +170,16 @@ function renderDay() {
       <span class="day-cost">当天约<b>${money(total)}</b></span>
     </div>
     <div class="timeline">${activityRows(day, trip.destination)}</div>
-    ${day.weather_backup ? `<p class="trip-note">天气备选 · ${esc(day.weather_backup)}</p>` : ''}
+    ${day.weather_backup ? `<p class="trip-note">天气备选 · ${esc(TripFacts.backupDescription(trip, day))}</p>` : ''}
     ${essentialsHtml(day)}
     ${TripFacts.walks(day)}
   `;
-  TripFacts.mount($('day-content'), trip, day, apiPost);
+  TripFacts.mount($('day-content'), trip, day, apiPost, () => {
+    const checks = document.querySelector('.check-list');
+    if (checks) checks.outerHTML = checksHtml(trip);
+    const backup = $('day-content').querySelector('.trip-note');
+    if (backup && day.weather_backup) backup.textContent = '天气备选 · ' + TripFacts.backupDescription(trip, day);
+  });
   TripMap.mount($('day-content').querySelector('.timeline'), trip, day);
   document.querySelectorAll('.day-tab').forEach((tab, idx) => tab.classList.toggle('active', idx === state.dayIndex));
 }
@@ -261,11 +266,11 @@ function tripMarkdown(trip) {
   const lines = [`# ${trip.origin} → ${trip.destination} ${trip.duration} 日行程`, '', `日期：${trip.start_date} 至 ${trip.end_date} · ${trip.party_size} 人 · 预算 ${money(trip.budget)} · 预计 ${money(totalCost(trip))}`, '', trip.summary || '', '', trip.data_note || ''];
   for (const day of trip.days) {
     lines.push('', `## Day ${day.day} · ${day.title}`, '');
-    for (const a of day.activities) lines.push(`- ${a.time} **${a.place}**：${a.description}（${money(a.cost)}，约 ${a.duration_minutes} 分钟）`);
+    for (const a of day.activities) lines.push(`- ${a.time} **${a.place}**：${TripFacts.activityDescription(a)}（${money(a.cost)}，约 ${a.duration_minutes} 分钟）`);
     if (day.meals && day.meals.length) { lines.push('', '餐饮：'); for (const m of day.meals) lines.push(`- ${m.time} ${m.meal_type} · ${m.place}：${m.description}（${money(m.cost)}）`); }
     if (day.lodging) lines.push('', `住宿：${day.lodging.name}（${day.lodging.area}）· ${money(day.lodging.cost)}`);
     lines.push('', `市内交通：${day.transport_plan}（${money(day.transport_cost)}）`);
-    if (day.weather_backup) lines.push(`- 天气备选 · ${day.weather_backup}`);
+    if (day.weather_backup) lines.push(`- 天气备选 · ${TripFacts.backupDescription(trip, day)}`);
     for (const leg of day.travel_legs || []) lines.push(`- ${leg.phase}：${leg.from} → ${leg.to} · ${leg.mode}（${money(leg.cost)}，约 ${leg.duration_minutes} 分钟）`);
   }
   return lines.join('\n') + TripFacts.markdown(trip);

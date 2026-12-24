@@ -102,7 +102,7 @@ class GroundingTests(unittest.TestCase):
         self.assertIn("人民公园", day["weather_backup"])
         for claim in ("虚构", "保证", "免票", "24小时"):
             self.assertNotIn(claim, day["weather_backup"])
-        evidence = facts.evidence([day], self.catalog, 2, domain.total([day]))
+        evidence = facts.evidence([day], self.catalog, 2, domain.total([day]), start_date=self.trip["start_date"])
         row = evidence["weather_backups"][0]
         self.assertEqual(row["status"], "sourced")
         self.assertEqual(row["places"][0]["url"], facts.resolve(self.catalog, "四川博物院")["source"])

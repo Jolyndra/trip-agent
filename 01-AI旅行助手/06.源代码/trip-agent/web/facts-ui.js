@@ -61,6 +61,29 @@ window.TripFacts = (() => {
     ).join('')}<small>高德地图地点实景照片，仅供参考</small></div>`;
   }
 
+  function activityDescription(item) {
+    if (item.kind === 'free_time') return '此时段可休息或自行安排，未指定景点。';
+    return '活动建议（设施、体验及价格待核实） · ' + (item.description || '');
+  }
+
+  function backupDescription(trip, day) {
+    const row = trip.evidence?.weather_backups?.find(r => r.day === day.day);
+    return row?.status === 'sourced' ? day.weather_backup :
+      '待核实 · ' + (row?.reason || '请核对场馆与日期。') + ' ' + day.weather_backup;
+  }
+
+  function refreshChecks(trip) {
+    if (!trip.checks?.items) return;
+    const rows = trip.evidence.weather_backups || [];
+    trip.checks.weather_backup_sources = rows;
+    for (const row of rows) {
+      const item = trip.checks.items.find(i => i.id === 'weather_backup_source_' + row.day);
+      if (!item) continue;
+      item.status = row.status === 'sourced' ? 'passed' : 'unverified';
+      item.detail = row.reason || '地点有来源，请核对当日开放、预约及费用。';
+    }
+  }
+
   function panel(trip, day) {
     const evidence = trip.evidence;
     if (!evidence) return '<section class="facts-card"><h4>数据依据</h4><p>这份行程尚无逐项来源。手动编辑后需重新核对，旧行程不会自动获得“已核验”标记。</p></section>';
@@ -83,7 +106,7 @@ window.TripFacts = (() => {
       }).join('') : '<p>当天为自由安排，没有新增或虚构景点。</p>'}
       ${(evidence.weather_backups || []).filter(row => row.day === day.day).map(row => `<article class="facts-item"><strong>天气备选地点来源</strong>${row.status === 'sourced'
         ? row.places.map(p => `<p>${link(p.url, p.name)} · ${escape(p.source_label)} · 资料核对 ${escape(time(p.checked_at))}</p>`).join('') + '<small>地点及室内类型有来源；当日开放、预约、接驳与费用仍需复查。</small>'
-        : '<p class="facts-muted">原行程备选未核验，已保留原样；请单独修改当天行程后重新核对。</p>'}</article>`).join('')}
+        : `<p class="facts-muted">待核实 · ${escape(row.reason || '请重新核对备选地点。')}</p>`}</article>`).join('')}
       <p class="facts-muted">${escape(evidence.notice)} 小红书链接用于站外搜索。地点简介来自人工清单、OSM 标签、DBpedia 或高德地点字段（不含票价、余票和库存）。</p>
       <small>来源状态生成：${escape(time(evidence.checked_at))} · 官网票价缓存最多 6 小时。${escape(evidence.coverage_note)}</small><p data-facts-status role="status"></p></section>`;
   }
@@ -124,9 +147,10 @@ window.TripFacts = (() => {
       button.disabled = true;
       status.textContent = '正在核对来源；不会自动调整行程费用…';
       try {
-        const result = await api('/api/trips/evidence', {trip:{destination:trip.destination, party_size:trip.party_size, days:trip.days, source:trip.source}});
+        const result = await api('/api/trips/evidence', {trip:{destination:trip.destination, party_size:trip.party_size, start_date:trip.start_date, days:trip.days, source:trip.source}});
         if (!card.isConnected) return;
         trip.evidence = result.evidence;
+        refreshChecks(trip);
         persist?.();
         card.remove();
         mount(container, trip, day, api, persist);
@@ -207,11 +231,11 @@ window.TripFacts = (() => {
     const sources = sourceNotes(trip);
     const extra = sources ? '\n\n## 食宿和交通依据\n\n'+sources : '';
     if (!trip.evidence) return '\n\n数据来源尚未逐项核验。'+extra;
-    const backups = (trip.evidence.weather_backups || []).map(row => `- 第${row.day}天天气备选：${row.status === 'sourced' ? row.places.map(p => `[${p.name}](${p.url})`).join('、') + '；开放与费用待核实' : '原备选未核验'}`).join('\n');
+    const backups = (trip.evidence.weather_backups || []).map(row => `- 第${row.day}天天气备选：${row.status === 'sourced' ? row.places.map(p => `[${p.name}](${p.url})`).join('、') + '；开放与费用待核实' : '原备选未核验 · ' + (row.reason || '请核对场馆与日期')}`).join('\n');
     return '\n\n## 数据依据\n\n' + trip.evidence.notice + '\n\n' + trip.evidence.activities.map(r => {
       const links = (r.links || []).filter(l => safeUrl(l.url)).map(l => `[${l.label}](${l.url})`).join(' · ');
       return `- 第${r.day}天 ${r.name}：[${r.source_label || '待核实'}](${r.url || ''}) ${r.summary || ''}${r.rating ? ` 高德评分 ${r.rating}/5` : ''}${r.photos?.length ? ' 实景照片：' + r.photos.map((u, i) => `[照片${i + 1}](${u})`).join(' ') : ''} ${links} · 资料核对 ${r.checked_at || '无'}；${r.ticket ? `成人参考票价 ¥${r.ticket.unit_price}，状态 ${isCurrent(r.ticket) ? '官网公布票价' : '历史参考价，待复查'}，核对 ${r.ticket.checked_at}` : '票价未核验'}`
     }).join('\n') + (backups ? '\n\n### 天气备选依据\n\n' + backups : '') + extra;
   }
-  return {request, mount, markdown, poi, fare, walks, walkText, fareText};
+  return {request, mount, markdown, activityDescription, backupDescription, refreshChecks, poi, fare, walks, walkText, fareText};
 })();

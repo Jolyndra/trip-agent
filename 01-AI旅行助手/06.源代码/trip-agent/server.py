@@ -101,11 +101,16 @@ def trip_evidence(data):
     party = domain.number(trip.get("party_size"), 1, 12, "人数")
     raw = domain.rows(trip.get("days"), 1, 10, "日期")
     days = domain.normalize(raw, len(raw))
+    start_date = trip.get("start_date")
+    if start_date is not None:
+        start = domain.parse_date(start_date)
+        if start.year > 9998:
+            raise ValueError("出发年份超出范围")
     provider = CityTools(destination, lambda *_: None, enabled=trip.get("source") != "demo")
     ctx = facts.context(destination, provider=provider)
     ctx["tickets"] = facts.warm_tickets(ctx)
     return {
-        "evidence": facts.evidence(days, ctx, party, domain.total(days)),
+        "evidence": facts.evidence(days, ctx, party, domain.total(days), start_date=start_date),
         "amap_usage": dict(provider.counts),
     }
 

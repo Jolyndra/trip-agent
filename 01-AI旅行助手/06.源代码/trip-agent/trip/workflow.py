@@ -368,13 +368,15 @@ def weather_review(state: PlanningState, runtime: Runtime):
         proposal["checks"],
         weather_exposure=exposed,
         weather_alternatives=weather.alternatives(proposal["days"], state["weather_guide"]),
-        weather_backup_sources=weather.backup_sources(proposal["days"], team.catalog),
+        weather_backup_sources=weather.backup_sources(
+            proposal["days"], team.catalog, state["trip"]["start_date"]
+        ),
     )
     for row in checks["weather_backup_sources"]:
         detail = (
             "、".join(p["name"] for p in row["places"])
             + "有本市地点来源；当日开放、预约、接驳与费用仍需复查。"
-        ) if row["status"] == "sourced" else "原行程备选未核验，已保留原样；请单独修改对应日期。"
+        ) if row["status"] == "sourced" else row["reason"]
         checks["items"] = [*checks["items"], dict(
             id=f"weather_backup_source_{row['day']}", label=f"第 {row['day']} 天天气备选地点来源",
             status="passed" if row["status"] == "sourced" else "unverified", detail=detail,

@@ -54,7 +54,7 @@ function updateWeatherCard(trip) {
       };
     }
   }
-  if (day.weather_backup) add('p', '规划时的备选 · ' + day.weather_backup, 'weather-backup');
+  if (day.weather_backup) add('p', '规划时的备选 · ' + TripFacts.backupDescription(trip, day), 'weather-backup');
 }
 
 async function ensureWeather(trip) {
@@ -82,6 +82,11 @@ async function ensureWeather(trip) {
   }
 }
 
+function planChecks(checks) {
+  return '<div class="trust-checks"><span class="trust-title">系统核对</span>' +
+    checkBadges(checks) + '</div>' + checkNotes(checks);
+}
+
 function checkBadges(checks) {
   return (checks?.items || []).map(item => {
     const ok = item.status === 'passed';
@@ -99,7 +104,7 @@ function fieldText(day, field) {
     case 'transfers': return TripFacts.walkText(day) || '无';
     case 'weather_backup_places': return day.weather_backup_places?.join('、') || '未核验';
     case 'transport_cost': return money(day.transport_cost);
-    case 'activities': return day.activities.map(a => `${a.time} ${a.place}（${a.category}） · ${a.duration_minutes} 分钟 · ${money(a.cost)}\n${a.description}`).join('\n');
+    case 'activities': return day.activities.map(a => `${a.time} ${a.place}（${a.category}） · ${a.duration_minutes} 分钟 · ${money(a.cost)}\n${TripFacts.activityDescription(a)}`).join('\n');
     case 'meals': return day.meals.map(m => `${m.time} ${m.meal_type} ${m.place} · ${money(m.cost)}\n${m.description}`).join('\n');
     case 'lodging': {
       const h = day.lodging;
@@ -186,13 +191,17 @@ renderTrip = function () {
   renderCostsAndEssentials(current);
   const timeline = document.querySelector('.timeline');
   if (timeline && current.complete_plan) {
-    TripFacts.mount(timeline.parentElement, current, current.days[selected] || current.days[0], apiPost, persistTripState);
+    TripFacts.mount(timeline.parentElement, current, current.days[selected] || current.days[0], apiPost, () => {
+      persistTripState();
+      updateWeatherCard(current);
+      const status = document.querySelector('.plan-checks');
+      if (status) status.innerHTML = planChecks(current.checks);
+    });
   }
   if (current.checks?.items?.length) {
     const status = document.createElement('section');
     status.className = 'plan-checks';
-    status.innerHTML = '<div class="trust-checks"><span class="trust-title">系统核对</span>' +
-      checkBadges(current.checks) + '</div>' + checkNotes(current.checks);
+    status.innerHTML = planChecks(current.checks);
     document.querySelector('.note').after(status);
   }
   const help = document.querySelector('.assistant-box p');

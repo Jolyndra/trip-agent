@@ -660,7 +660,7 @@ def review(draft, state, catalog=None, *, prepared=None):
                 status="unverified" if warnings else "passed",
                 detail=("未修改原计划。" + "。".join(warnings))
                 if warnings
-                else "活动已匹配候选库，全程无重复景点。营业、预约及库存需另行核实。",
+                else "景点名称已匹配候选库，全程无重复景点。活动描述中的设施、体验及价格待核实。",
             )
         )
     return dict(

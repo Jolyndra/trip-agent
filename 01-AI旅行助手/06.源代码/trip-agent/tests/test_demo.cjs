@@ -55,4 +55,39 @@ const backupPlan = {evidence:{notice:'备选地点不代表当日开放', activi
 assert.match(facts.markdown(backupPlan), /天气备选依据/);
 assert.match(facts.markdown(backupPlan), /\[四川博物院\]\(https:\/\/www.scmuseum.cn\/\)/);
 assert.match(facts.markdown(backupPlan), /原备选未核验/);
+const mixed = vm.runInContext("activityRows({activities:[{place:'人民公园',description:'虚构水族馆免费'}, {place:'自由安排（不指定景点）',kind:'free_time',description:'虚构海底世界'}]}, '成都')", context);
+assert.match(mixed, /设施、体验及价格待核实/);
+assert.doesNotMatch(mixed, /虚构海底世界/);
+assert.match(mixed, /自行安排/);
+assert.match(output, /设施、体验及价格待核实/);
+const stale = {checks:{items:[{id:'weather_backup_source_1',status:'passed'}]},
+  evidence:{activities:[],weather_backups:[{day:1,status:'unverified',reason:'当日通常闭馆',places:[]}]}};
+facts.refreshChecks(stale);
+assert.equal(stale.checks.items[0].status, 'unverified');
+assert.match(facts.backupDescription(stale,{day:1,weather_backup:'成都博物馆'}), /通常闭馆/);
+assert.match(facts.markdown(stale), /通常闭馆/);
+async function checkSourceRefresh() {
+  const day = {day:1, activities:[], weather_backup:'成都博物馆'};
+  const trip = {destination:'成都', start_date:'2026-12-28', party_size:2, days:[day],
+    checks:{items:[{id:'weather_backup_source_1',status:'passed'}]},
+    evidence:{activities:[],weather_backups:[{day:1,status:'sourced',places:[]}]}};
+  let click, html, request;
+  const button = {addEventListener(type, handler) { click = handler; }};
+  const card = {isConnected:true, remove(){}, querySelector(selector) {
+    return selector === '[data-facts-refresh]' ? button : {};
+  }};
+  const container = {insertAdjacentHTML(_, text){ html = text; }, querySelector(){ return card; },
+    querySelectorAll(){ return []; }};
+  facts.mount(container, trip, day, async (path, body) => {
+    request = {path, body};
+    return {evidence:stale.evidence};
+  });
+  await click({currentTarget:button});
+  assert.equal(request.path, '/api/trips/evidence');
+  assert.equal(request.body.trip.start_date, '2026-12-28');
+  assert.equal(trip.checks.items[0].status, 'unverified');
+  assert.match(html, /当日通常闭馆/);
+  assert.equal(day.weather_backup, '成都博物馆');
+}
+checkSourceRefresh().then(() => console.log('PASS 来源刷新提交日期并更新闭馆提示'));
 console.log('PASS 高密行程、预算与天气、商户与票价、分段步行、Markdown 导出');

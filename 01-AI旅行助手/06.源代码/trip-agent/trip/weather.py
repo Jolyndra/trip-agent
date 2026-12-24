@@ -163,6 +163,19 @@ def backup_text(names, day):
     )
 
 
+def backup_closure(place, city, on):
+    """Use the same local closure rules for planning and evidence refresh."""
+    if place.get("closed_weekday") == on.weekday():
+        return "当日通常闭馆"
+    date = on.isoformat()
+    if any(
+        rule["place"] in place["name"]
+        for rule in venues.notices(dict(destination=city, start_date=date, end_date=date))
+    ):
+        return "在公告闭馆期内"
+    return ""
+
+
 def ground_backups(days, catalog, trip, changed, *, original=None, verify=None):
     """Ground editable backups; keep locked/historical days byte-for-byte intact."""
     for day in days:
@@ -208,13 +221,8 @@ def ground_backups(days, catalog, trip, changed, *, original=None, verify=None):
             if not indoor_venue(place):
                 raise ValueError(f"第{n}天天气备选「{place['name']}」缺少室内场馆依据，请另选本市室内地点")
             on = parse_date(trip["start_date"]) + timedelta(days=n - 1)
-            if place.get("closed_weekday") == on.weekday():
-                raise ValueError(f"第{n}天天气备选「{place['name']}」当日通常闭馆，请另选地点")
-            if any(
-                rule["place"] in place["name"] and rule["start"] <= on.isoformat() <= rule["end"]
-                for rule in venues.notices(trip)
-            ):
-                raise ValueError(f"第{n}天天气备选「{place['name']}」在公告闭馆期内，请另选地点")
+            if reason := backup_closure(place, catalog["city"], on):
+                raise ValueError(f"第{n}天天气备选「{place['name']}」{reason}，请另选地点")
             if place["name"] not in resolved:
                 resolved.append(place["name"])
         day["weather_backup_places"] = resolved
@@ -223,18 +231,27 @@ def ground_backups(days, catalog, trip, changed, *, original=None, verify=None):
             raise ValueError(f"第{n}天天气备选说明过长，请减少备选地点数量")
 
 
-def backup_sources(days, catalog):
+def backup_sources(days, catalog, start_date=None):
+    start = parse_date(start_date) if start_date is not None else None
     result = []
     for day in days:
         if not day.get("weather_backup"):
             continue
         places = []
+        reason = ""
+        on = start + timedelta(days=day["day"] - 1) if start else None
         for name in day.get("weather_backup_places", []):
             try:
                 place = facts.resolve(catalog, name)
             except ValueError:
                 break
             if not indoor_venue(place):
+                break
+            if on is None:
+                reason = "缺少出发日期，无法核对备选场馆的闭馆日期。"
+                break
+            if closure := backup_closure(place, catalog["city"], on):
+                reason = f"{on.isoformat()} {place['name']}{closure}，请另选备选地点。"
                 break
             places.append({
                 "name": place["name"], "place_id": place["id"], "url": place["source"],
@@ -248,6 +265,7 @@ def backup_sources(days, catalog):
         result.append({
             "day": day["day"], "status": "sourced" if sourced else "unverified",
             "places": places if sourced else [],
+            "reason": reason or ("" if sourced else "原行程备选未核验，请重新核对地点。"),
         })
     return result
 

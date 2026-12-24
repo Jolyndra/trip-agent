@@ -39,7 +39,7 @@
 | POST /api/trips/generate | 发送行程表单，生成计划 |
 | POST /api/trips/revise | 发送当前行程、修改指令、日期保护、费用限制及对话，返回提案 |
 | POST /api/trips/example | 根据提供的城市、日期、人数和预算构造有来源的示例，省略参数时使用默认值 |
-| POST /api/trips/evidence | 提交 trip，返回重新核对的地点和票价依据，不回写行程 |
+| POST /api/trips/evidence | 提交 trip，含 destination、party_size、days、start_date，返回地点、票价和备选闭馆核对结果。旧请求缺少日期时备选标为待核实，刷新不回写行程 |
 | POST /api/demo/generate | 发送空对象获取固定示例和流程记录 |
 | POST /api/demo/revise | 以本地规则调整示例行程 |
 | POST /api/weather/forecast | 提交 destination、start_date、end_date，返回 status、days 与 guidance，供工作台刷新 |
@@ -62,6 +62,7 @@ POST 使用 application/json。规划接口默认一次返回 JSON。请求头 A
 - 默认 `sparse_policy` 为 `strict`。天数大于候选数除以二向上取整时，返回 HTTP 409 和 `code=planning_coverage`，包括 candidate_count、recommended_days、can_relax。即使客户端请求逐行进度，也先执行这项检查。
 - 仅当 can_relax 为真并经用户确认，重发带 `"sparse_policy":"relaxed"` 的请求。没有景点的日期归并为一项零费用自由活动，保留餐食、住宿和必要交通。无候选仍会中止。
 - 程序按名称和别名核对全部日期，修改时排除不可改日占用的候选，只更新提交修改日期的票价。未改动的旧行程若有未收录地点，会保留并标为待核实。
+- 自由活动使用固定说明。普通活动的设施、体验和价格描述仅供参考，`evidence.activity_description_status` 为 `unverified`。备选来源按出发日期逐日检查常规闭馆和公告，未通过时 `evidence.weather_backups[].reason` 说明原因。
 - `evidence.activities` 提供逐项地点来源、核对时间和门票状态。熊猫基地、武侯祠成人票价可核对官网，内存缓存最多 6 小时。只有有效且与活动预算一致的官网公布价才计入 `evidence.budget.published_ticket_total`。其余金额在 `estimated_remainder` 中。刷新不会改写已保存的行程。
 
 [主分支的实现与验证记录](../../12.真实数据与长行程修复/实现与验证.md)保留原始验证环境与数据范围。

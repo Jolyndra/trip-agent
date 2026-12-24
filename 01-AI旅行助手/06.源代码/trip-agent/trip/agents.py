@@ -36,6 +36,7 @@ NEEDS = """提炼本次 1–3 项关键约束，不改变预算、天数或保�
 ROUTING = """提取修改要求，选择需要的专业同事。纯时间移动可选空数组。不改变预算、天数或保护条件。
 返回 {"brief":"一句话说明本次重点","specialists":["sights","food","hotel","transport"]}。"""
 PLAN = """以请求、日期限制、已知闭馆清单和天气为准，专业建议仅供参考。闭馆期内不要推荐相应场馆。
+活动描述只写游览建议，不要添加未核实的设施、项目、开放时间或价格。
 游览日每天1–6个活动，每项30–240分钟。仅当 place_requirements 明确允许留白时可将休息日的 activities 设为空数组。
 每天1–3餐，每餐占60分钟。三餐要求包含往返日，可在车站、机场或途中用餐。
 活动与用餐之间不得重叠或跨午夜。所有时间均为24小时 HH:MM。预留通勤时间，首尾日给出估计抵离时段，不编造班次。
@@ -269,6 +270,7 @@ budget_guide 仅为全员分项预算参考，优先满足本次要求。城际�
                 self.catalog,
                 state["trip"]["party_size"],
                 result["checks"]["estimated_cost"],
+                start_date=state["trip"]["start_date"],
             ),
             usage=self.model.usage if isinstance(getattr(self.model, "usage", None), dict) else {},
             trace=self.trace,

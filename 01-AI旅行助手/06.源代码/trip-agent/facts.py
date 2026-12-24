@@ -49,6 +49,7 @@ class CoverageError(ValueError):
 
 
 FREE_TIME = "自由安排（不指定景点）"
+FREE_DESCRIPTION = "此时段可休息或自行安排，未指定景点。"
 
 
 def canonical(name):
@@ -385,7 +386,7 @@ def normalize_free_day(raw, ctx):
             "time": f"{hour}:00",
             "place": FREE_TIME,
             "kind": "free_time",
-            "description": "用户已同意行程留白；当天未安排已核验景点，可休息或自行安排。",
+            "description": FREE_DESCRIPTION,
             "cost": 0,
             "category": "自由活动",
             "duration_minutes": 60,
@@ -404,6 +405,9 @@ def ground(days, ctx, party, start=None, price_days=None, *, preserve_legacy=Fal
             if item.get("kind") == "free_time" or item["place"] == FREE_TIME:
                 if ctx["policy"] != "relaxed" or item["place"] != FREE_TIME or item["cost"] != 0:
                     raise ValueError("自由活动需要用户明确同意，且不得伪装成收费景点")
+                if update:
+                    item.update(description=FREE_DESCRIPTION, category="自由活动", kind="free_time")
+                    item.pop("place_id", None)
                 continue
             place, error = None, None
             try:
@@ -512,7 +516,7 @@ def ticket_fact(place):
     return copy.deepcopy(result)
 
 
-def evidence(days, ctx, party, total):
+def evidence(days, ctx, party, total, *, start_date=None):
     from trip.weather import backup_sources
 
     records, confirmed = [], 0
@@ -589,14 +593,15 @@ def evidence(days, ctx, party, total):
         "overview": ctx.get("overview"),
         "checked_at": now(),
         "activities": records,
-        "weather_backups": backup_sources(days, ctx),
+        "activity_description_status": "unverified",
+        "weather_backups": backup_sources(days, ctx, start_date),
         "coverage_note": ctx["note"],
         "budget": {
             "published_ticket_total": confirmed,
             "estimated_remainder": total - confirmed,
             "total": total,
         },
-        "notice": "官方公布票价不等于当日余票或成交价。暂按全员成人计算；其他费用为预算估算。刷新依据不会自动改动已保存的价格或受保护日期。",
+        "notice": "地点来源仅核对地点，活动描述中的设施、体验及价格待核实。官方公布票价不等于当日余票或成交价。暂按全员成人计算；其他费用为预算估算。刷新依据不会自动改动已保存的价格或受保护日期。",
     }
 
 

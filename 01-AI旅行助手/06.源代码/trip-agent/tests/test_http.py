@@ -13,6 +13,7 @@ from unittest.mock import patch
 import facts
 import server
 from trip.demo import Demo, sample
+from trip import weather, venues
 from test_place_grounding import Scripted
 
 
@@ -85,6 +86,69 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(packets[-1]["type"], "error")
         self.assertIn("天气备选", packets[-1]["data"])
         self.assertNotIn("result", [p["type"] for p in packets])
+
+    def test_refresh_checks_actual_backup_date_and_preserves_plan(self):
+        trip = sample() | {"days": Demo().days, "source": "demo"}
+        day = trip["days"][1]
+        day["weather_backup_places"] = ["成都博物馆"]
+        day["weather_backup"] = weather.backup_text(day["weather_backup_places"], day)
+        for start, expected, reason in (
+            ("2026-12-27", "unverified", "通常闭馆"),
+            ("2026-12-28", "sourced", ""),
+            (None, "unverified", "缺少出发日期"),
+        ):
+            with self.subTest(start=start):
+                payload = dict(trip, start_date=start)
+                payload.pop("end_date")
+                if start is None:
+                    del payload["start_date"]
+                code, body = self.call("POST", "/api/trips/evidence", {"trip": payload})
+                self.assertEqual(code, 200)
+                row = json.loads(body)["evidence"]["weather_backups"][0]
+                self.assertEqual(row["status"], expected)
+                self.assertIn(reason, row["reason"])
+                if reason:
+                    self.assertEqual(row["places"], [])
+        trip["start_date"] = "2026-02-30"
+        self.assertEqual(self.call("POST", "/api/trips/evidence", {"trip": trip})[0], 400)
+
+    def test_refresh_respects_notice_boundary_across_new_year(self):
+        trip = sample() | {"days": Demo().days, "source": "demo", "start_date": "2026-12-31"}
+        trip["end_date"] = "2027-01-02"
+        for day in trip["days"][:2]:
+            day["weather_backup_places"] = ["四川博物院"]
+            day["weather_backup"] = weather.backup_text(day["weather_backup_places"], day)
+        notice = dict(city="成都", place="四川博物院", start="2027-01-01", end="2027-01-01")
+        with patch.object(venues, "NOTICES", (notice,)):
+            code, body = self.call("POST", "/api/trips/evidence", {"trip": trip})
+        self.assertEqual(code, 200)
+        first, second = json.loads(body)["evidence"]["weather_backups"]
+        self.assertEqual(first["status"], "sourced")
+        self.assertEqual(second["status"], "unverified")
+        self.assertIn("2027-01-01", second["reason"])
+        self.assertIn("公告闭馆期", second["reason"])
+
+    def test_free_time_cannot_hide_a_fake_attraction_in_mixed_day(self):
+        draft = {"days": Demo().days, "summary": "留白"}
+        draft["days"][0]["activities"][1]["description"] = "参观虚构海底世界，门票免费"
+        activity = draft["days"][0]["activities"][0]
+        activity.update(place=facts.FREE_TIME, description="参观虚构海底世界", category="虚构景区",
+                        place_id="cd-panda", cost=0)
+        with patch("server.gateway", return_value=Scripted(draft)):
+            code, body = self.call("POST", "/api/trips/generate", sample() | {"sparse_policy": "relaxed"})
+        self.assertEqual(code, 200)
+        result = json.loads(body)
+        rest = result["days"][0]["activities"][0]
+        self.assertEqual(rest["time"], activity["time"])
+        self.assertEqual(rest["category"], "自由活动")
+        self.assertNotIn("place_id", rest)
+        self.assertNotIn("虚构", str(rest))
+        self.assertIn("自行安排", rest["description"])
+        self.assertEqual(result["evidence"]["activity_description_status"], "unverified")
+        check = next(c for c in result["checks"]["items"] if c["id"] == "place_evidence")
+        self.assertIn("活动描述", check["detail"])
+        self.assertIn("待核实", check["detail"])
+        self.assertNotIn(facts.FREE_TIME, [r["name"] for r in result["evidence"]["activities"]])
 
     def test_health_and_missing_key(self):
         code, result = self.call("GET", "/api/health")
