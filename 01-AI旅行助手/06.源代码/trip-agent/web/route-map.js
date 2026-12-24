@@ -7,7 +7,7 @@
     const items = day.activities.filter(a => a.kind !== 'free_time').map(a => {
       const record = trip.evidence?.activities?.find(p => p.day === day.day && p.name === a.place);
       const id = record?.place_id || a.place_id || '';
-      return {place:a.place, time:a.time, role:'sights', place_id:/^(amap|osm):/.test(id) ? id : ''};
+      return {place:a.place, time:a.time, role:'sights', place_id:id};
     });
     if (all) {
       (day.meals || []).filter(m => m.poi?.id && m.place === m.poi.name).forEach(m => {

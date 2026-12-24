@@ -224,6 +224,17 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/")[0], 200)
         self.assertEqual(self.call("POST", "/api/demo/generate", [1])[0], 400)
 
+    def test_map_checks_manual_ids_and_never_substitutes_for_amap_ids(self):
+        for identifier, expected in (("cd-people", 200), ("cd-panda", 400), ("amap:other", 400)):
+            with self.subTest(identifier=identifier):
+                status, body = self.call("POST", "/api/map/day", {
+                    "destination": "成都", "demo": True,
+                    "activities": [{"place": "成都人民公园", "place_id": identifier}],
+                })
+                self.assertEqual(status, expected)
+                if status == 200:
+                    self.assertEqual(json.loads(body)["points"][0]["name"], "人民公园")
+
     def test_demo_map_never_uses_model(self):
         with patch("server.gateway", side_effect=AssertionError):
             status, _ = self.call(

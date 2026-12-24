@@ -126,7 +126,6 @@ def _amap_map(city, ctx, stops):
 def route(data):
     destination = text(data.get("destination"), 40, "目的地").removesuffix("市")
     manual = facts.context(destination, allow_world=False)
-    manual_ids = {p["id"] for p in manual["places"]}
     stops = []
     for item in rows(data.get("activities"), 1, 10, "路线地点"):
         name = text(item.get("place"), 90, "地点")
@@ -138,7 +137,11 @@ def route(data):
         identifier = text(item.get("place_id", ""), 100, "地点编号", True)
         if role != "sights" and not identifier:
             raise ValueError("商家缺少高德编号")
-        if role == "sights" and identifier in manual_ids:
+        if identifier in ("amap:", "osm:"):
+            raise ValueError("地点编号不完整")
+        if role == "sights" and identifier and not identifier.startswith(("amap:", "osm:")):
+            if facts.resolve(manual, name)["id"] != identifier:
+                raise ValueError("地点编号与名称不匹配，请刷新来源再核对地图")
             identifier = ""
         stops.append((name, role, identifier.removeprefix("amap:")))
     if not stops:
@@ -156,7 +159,11 @@ def route(data):
             not matches or any(p["id"] != stop[2] for p, stop in zip(matches, stops) if stop[2])
         ):
             raise ValueError("OpenStreetMap 地点已变化，请刷新来源再核对地图")
-        if matches and all(p.get("coordinates") for p in matches):
+        # A supplied AMap ID must be checked against the AMap record, even
+        # when the same name also has local reference coordinates.
+        if matches and (osm or not any(stop[2] for stop in stops)) and all(
+            p.get("coordinates") for p in matches
+        ):
             return manual_route(
                 dict(destination=destination, activities=[{"place": name} for name, _, _ in stops]),
                 manual,
